@@ -24,6 +24,7 @@ import (
 type ReportOptions struct {
 	ProjectID, Runtime, AgentID, InstanceID, DisplayName string
 	SessionID, AgentStatus, SessionStatus                string
+	DriverAgentID, ParentSessionID                       string
 	RunID, RunStatus, TaskID, Summary                    string
 	StateDir, TokenFile, AdapterURL                      string
 	RetryOnly                                            bool
@@ -57,13 +58,19 @@ type reportState struct {
 const maxReportStateBytes = 8 << 20
 
 func validateReport(options *ReportOptions) (string, error) {
-	if options.Runtime != "codex" && options.Runtime != "claude" && options.Runtime != "hermes" {
-		return "", errors.New("report runtime must be codex, claude, or hermes")
+	if !domain.IsRuntimeObservationSource(options.Runtime) {
+		return "", errors.New("report runtime must be codex, claude, hermes, antigravity, opencode, or pi")
 	}
 	for _, value := range []string{options.ProjectID, options.AgentID, options.InstanceID} {
 		if value == "" || len(value) > 512 || strings.ContainsAny(value, "\r\n\x00") {
 			return "", errors.New("report requires bounded project, actor, and instance identifiers")
 		}
+	}
+	if len(options.DriverAgentID) > 512 || len(options.ParentSessionID) > 512 || strings.ContainsAny(options.DriverAgentID+options.ParentSessionID, "\r\n\x00") {
+		return "", errors.New("report lineage identifiers must be bounded")
+	}
+	if options.DriverAgentID != "" && options.DriverAgentID == options.AgentID {
+		return "", errors.New("report driver_agent_id cannot reference the agent itself")
 	}
 	if !filepath.IsAbs(options.StateDir) || options.TokenFile == "" {
 		return "", errors.New("report requires an absolute private state directory and token file")
@@ -96,6 +103,9 @@ func validateReport(options *ReportOptions) (string, error) {
 	}
 	if options.SessionID == "" && options.Runtime == "codex" {
 		options.SessionID = os.Getenv("CODEX_THREAD_ID")
+	}
+	if options.SessionID == "" && options.Runtime == "antigravity" {
+		options.SessionID = os.Getenv("ANTIGRAVITY_CONVERSATION_ID")
 	}
 	if options.SessionID == "" || len(options.SessionID) > 512 || options.DisplayName == "" || len(options.DisplayName) > 256 {
 		return "", errors.New("report requires a bounded native session ID and display name")
@@ -263,14 +273,24 @@ func writeReportState(directory string, state reportState) error {
 }
 
 func buildReport(options ReportOptions, state *reportState, now time.Time) (queuedReport, error) {
+	agentData := map[string]any{"agent_id": options.AgentID, "instance_id": options.InstanceID, "display_name": options.DisplayName, "status": options.AgentStatus, "observed_at": now}
+	sessionData := map[string]any{"agent_id": options.AgentID, "session_id": options.SessionID, "status": options.SessionStatus, "observed_at": now}
+	if options.DriverAgentID != "" {
+		agentData["driver_agent_id"] = options.DriverAgentID
+		sessionData["driver_agent_id"] = options.DriverAgentID
+	}
+	if options.ParentSessionID != "" {
+		agentData["parent_session_id"] = options.ParentSessionID
+		sessionData["parent_session_id"] = options.ParentSessionID
+	}
 	types := []struct {
 		name string
 		kind domain.ResourceType
 		id   string
 		data map[string]any
 	}{
-		{"agent.observed", domain.ResourceAgent, options.AgentID, map[string]any{"agent_id": options.AgentID, "instance_id": options.InstanceID, "display_name": options.DisplayName, "status": options.AgentStatus, "observed_at": now}},
-		{"session.observed", domain.ResourceSession, options.SessionID, map[string]any{"agent_id": options.AgentID, "session_id": options.SessionID, "status": options.SessionStatus, "observed_at": now}},
+		{"agent.observed", domain.ResourceAgent, options.AgentID, agentData},
+		{"session.observed", domain.ResourceSession, options.SessionID, sessionData},
 	}
 	if options.RunID != "" {
 		run := map[string]any{"agent_id": options.AgentID, "run_id": options.RunID, "session_id": options.SessionID, "status": options.RunStatus, "observed_at": now}
@@ -279,6 +299,12 @@ func buildReport(options ReportOptions, state *reportState, now time.Time) (queu
 		}
 		if options.Summary != "" {
 			run["summary"] = options.Summary
+		}
+		if options.DriverAgentID != "" {
+			run["driver_agent_id"] = options.DriverAgentID
+		}
+		if options.ParentSessionID != "" {
+			run["parent_session_id"] = options.ParentSessionID
 		}
 		types = append(types, struct {
 			name string
