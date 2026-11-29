@@ -66,33 +66,41 @@ type Agent struct {
 	Status            string     `json:"status"`
 	Capabilities      []string   `json:"capabilities"`
 	Source            Source     `json:"source"`
+	DriverAgentID     string     `json:"driver_agent_id,omitempty"`
+	ParentSessionID   string     `json:"parent_session_id,omitempty"`
 	ObservedAt        *time.Time `json:"observed_at,omitempty"`
 	PresenceExpiresAt *time.Time `json:"presence_expires_at,omitempty"`
 }
 
 type AgentObservation struct {
-	AgentID     string    `json:"agent_id"`
-	InstanceID  string    `json:"instance_id"`
-	DisplayName string    `json:"display_name"`
-	Status      string    `json:"status"`
-	ObservedAt  time.Time `json:"observed_at"`
+	AgentID         string    `json:"agent_id"`
+	InstanceID      string    `json:"instance_id"`
+	DisplayName     string    `json:"display_name"`
+	Status          string    `json:"status"`
+	DriverAgentID   string    `json:"driver_agent_id,omitempty"`
+	ParentSessionID string    `json:"parent_session_id,omitempty"`
+	ObservedAt      time.Time `json:"observed_at"`
 }
 
 type SessionObservation struct {
-	AgentID    string    `json:"agent_id"`
-	SessionID  string    `json:"session_id"`
-	Status     string    `json:"status"`
-	ObservedAt time.Time `json:"observed_at"`
+	AgentID         string    `json:"agent_id"`
+	SessionID       string    `json:"session_id"`
+	Status          string    `json:"status"`
+	DriverAgentID   string    `json:"driver_agent_id,omitempty"`
+	ParentSessionID string    `json:"parent_session_id,omitempty"`
+	ObservedAt      time.Time `json:"observed_at"`
 }
 
 type RunObservation struct {
-	AgentID    string    `json:"agent_id"`
-	RunID      string    `json:"run_id"`
-	SessionID  string    `json:"session_id,omitempty"`
-	TaskID     string    `json:"task_id,omitempty"`
-	Status     string    `json:"status"`
-	Summary    string    `json:"summary,omitempty"`
-	ObservedAt time.Time `json:"observed_at"`
+	AgentID         string    `json:"agent_id"`
+	RunID           string    `json:"run_id"`
+	SessionID       string    `json:"session_id,omitempty"`
+	TaskID          string    `json:"task_id,omitempty"`
+	DriverAgentID   string    `json:"driver_agent_id,omitempty"`
+	ParentSessionID string    `json:"parent_session_id,omitempty"`
+	Status          string    `json:"status"`
+	Summary         string    `json:"summary,omitempty"`
+	ObservedAt      time.Time `json:"observed_at"`
 }
 
 func ObservedRuntimeID(projectID, system, actorID, kind, nativeID string) string {
@@ -162,22 +170,26 @@ type AgentInstance struct {
 
 type Run struct {
 	Base
-	AgentID       string   `json:"agent_id"`
-	SessionID     string   `json:"session_id,omitempty"`
-	TaskID        string   `json:"task_id,omitempty"`
-	Status        string   `json:"status"`
-	Summary       string   `json:"summary,omitempty"`
-	ControlStatus string   `json:"control_status,omitempty"`
-	ControlAction string   `json:"control_action,omitempty"`
-	ControlError  string   `json:"control_error,omitempty"`
-	Capabilities  []string `json:"capabilities"`
-	Source        Source   `json:"source"`
+	AgentID         string   `json:"agent_id"`
+	SessionID       string   `json:"session_id,omitempty"`
+	TaskID          string   `json:"task_id,omitempty"`
+	DriverAgentID   string   `json:"driver_agent_id,omitempty"`
+	ParentSessionID string   `json:"parent_session_id,omitempty"`
+	Status          string   `json:"status"`
+	Summary         string   `json:"summary,omitempty"`
+	ControlStatus   string   `json:"control_status,omitempty"`
+	ControlAction   string   `json:"control_action,omitempty"`
+	ControlError    string   `json:"control_error,omitempty"`
+	Capabilities    []string `json:"capabilities"`
+	Source          Source   `json:"source"`
 }
 
 type Session struct {
 	Base
 	AgentID          string     `json:"agent_id"`
 	Status           string     `json:"status"`
+	DriverAgentID    string     `json:"driver_agent_id,omitempty"`
+	ParentSessionID  string     `json:"parent_session_id,omitempty"`
 	ExternalRef      string     `json:"external_ref,omitempty"`
 	ConversationRef  string     `json:"conversation_ref,omitempty"`
 	Source           Source     `json:"source"`
@@ -221,6 +233,17 @@ func ObservedTaskID(projectID, externalID string) string {
 // Task and project reports share contracts only for these explicitly supported
 // read-only sources. Runtime observations have a different authority boundary.
 func IsTaskObservationSource(system string) bool { return system == "sentry" || system == "github" }
+
+// IsRuntimeObservationSource names the explicit runtime reporters allowed to
+// emit typed agent/session/run observations.
+func IsRuntimeObservationSource(system string) bool {
+	switch system {
+	case "codex", "claude", "hermes", "antigravity", "opencode", "pi":
+		return true
+	default:
+		return false
+	}
+}
 
 // ObservedTaskIDForSource preserves all existing Sentry identities and prevents
 // another provider's native IDs from claiming those tasks.

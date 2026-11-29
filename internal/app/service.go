@@ -528,7 +528,7 @@ func (s *Service) validateRuntimeObservation(ctx context.Context, actor Actor, e
 	if event.SourceSequence <= 0 {
 		return Invalid("runtime observations require a positive source_sequence")
 	}
-	var agentID, nativeID, status string
+	var agentID, nativeID, status, driverAgentID, parentSessionID string
 	var observedAt time.Time
 	decoder := json.NewDecoder(bytes.NewReader(event.Payload))
 	decoder.DisallowUnknownFields()
@@ -538,7 +538,7 @@ func (s *Service) validateRuntimeObservation(ctx context.Context, actor Actor, e
 		if event.SubjectType != domain.ResourceAgent || decoder.Decode(&input) != nil {
 			return Invalid("invalid typed agent observation")
 		}
-		agentID, nativeID, status, observedAt = input.AgentID, input.InstanceID, input.Status, input.ObservedAt
+		agentID, nativeID, status, driverAgentID, parentSessionID, observedAt = input.AgentID, input.InstanceID, input.Status, input.DriverAgentID, input.ParentSessionID, input.ObservedAt
 		if strings.TrimSpace(input.DisplayName) == "" || len(input.DisplayName) > 256 || (status != "active" && status != "idle" && status != "blocked" && status != "disconnected") {
 			return Invalid("invalid agent display_name or status")
 		}
@@ -548,7 +548,7 @@ func (s *Service) validateRuntimeObservation(ctx context.Context, actor Actor, e
 		if event.SubjectType != domain.ResourceSession || decoder.Decode(&input) != nil {
 			return Invalid("invalid typed session observation")
 		}
-		agentID, nativeID, status, observedAt = input.AgentID, input.SessionID, input.Status, input.ObservedAt
+		agentID, nativeID, status, driverAgentID, parentSessionID, observedAt = input.AgentID, input.SessionID, input.Status, input.DriverAgentID, input.ParentSessionID, input.ObservedAt
 		if status != "active" && status != "idle" && status != "closed" {
 			return Invalid("invalid session status")
 		}
@@ -558,7 +558,7 @@ func (s *Service) validateRuntimeObservation(ctx context.Context, actor Actor, e
 		if event.SubjectType != domain.ResourceRun || decoder.Decode(&input) != nil {
 			return Invalid("invalid typed run observation")
 		}
-		agentID, nativeID, status, observedAt = input.AgentID, input.RunID, input.Status, input.ObservedAt
+		agentID, nativeID, status, driverAgentID, parentSessionID, observedAt = input.AgentID, input.RunID, input.Status, input.DriverAgentID, input.ParentSessionID, input.ObservedAt
 		if status != "running" && status != "idle" && status != "blocked" && status != "completed" && status != "failed" && status != "cancelled" {
 			return Invalid("invalid run status")
 		}
@@ -592,6 +592,12 @@ func (s *Service) validateRuntimeObservation(ctx context.Context, actor Actor, e
 	}
 	if agentID != actor.ID {
 		return ErrDenied
+	}
+	if len(driverAgentID) > 512 || len(parentSessionID) > 512 || strings.ContainsAny(driverAgentID+parentSessionID, "\r\n\x00") {
+		return Invalid("runtime lineage identifiers must be bounded")
+	}
+	if driverAgentID != "" && driverAgentID == actor.ID {
+		return Invalid("driver_agent_id cannot reference the agent itself")
 	}
 	if event.Type != "agent.observed" {
 		found := false
@@ -1084,7 +1090,7 @@ func (s *Service) Ingest(ctx context.Context, actor Actor, events []domain.Event
 		if event.SourceEventID == "" || len(event.SourceEventID) > 512 || event.SourceSequence < 0 {
 			return Invalid("ingestion requires a bounded source_event_id and nonnegative source_sequence")
 		}
-		if event.SourceSystem == "codex" || event.SourceSystem == "claude" || event.SourceSystem == "hermes" {
+		if domain.IsRuntimeObservationSource(event.SourceSystem) {
 			typed := event.Type == "agent.observed" || event.Type == "session.observed" || event.Type == "run.observed"
 			// Native lifecycle codecs are compatibility foundations, not authority
 			// for narrow reporters to mutate arbitrary coordination resources.

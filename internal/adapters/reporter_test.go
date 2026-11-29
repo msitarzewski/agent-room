@@ -209,3 +209,48 @@ func TestReporterExplicitRunLinksAndPrivateSingleWriterState(t *testing.T) {
 		t.Fatal("report state is not private")
 	}
 }
+
+func TestReporterSupportsExtendedRuntimesAndDriverLineage(t *testing.T) {
+	var captured string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		captured = string(body)
+		w.WriteHeader(202)
+	}))
+	defer server.Close()
+
+	for _, runtimeName := range []string{"antigravity", "opencode", "pi"} {
+		options := reportFixture(t, server.URL)
+		options.Runtime = runtimeName
+		options.DriverAgentID = "agent_antigravity"
+		options.ParentSessionID = "parent-sess-1"
+		options.RunID = "run-" + runtimeName
+		options.RunStatus = "running"
+		if runtimeName == "antigravity" {
+			t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-agy-1")
+			options.SessionID = ""
+			options.DriverAgentID = ""
+			options.ParentSessionID = ""
+		}
+		if _, err := Report(options); err != nil {
+			t.Fatalf("runtime %s failed: %v", runtimeName, err)
+		}
+		if runtimeName == "antigravity" && !strings.Contains(captured, `"session_id":"conv-agy-1"`) {
+			t.Fatalf("antigravity session env fallback missing: %s", captured)
+		}
+		if runtimeName != "antigravity" && (!strings.Contains(captured, `"driver_agent_id":"agent_antigravity"`) || !strings.Contains(captured, `"parent_session_id":"parent-sess-1"`)) {
+			t.Fatalf("lineage missing for %s: %s", runtimeName, captured)
+		}
+	}
+
+	selfDriven := reportFixture(t, server.URL)
+	selfDriven.DriverAgentID = selfDriven.AgentID
+	if _, err := Report(selfDriven); err == nil {
+		t.Fatal("self-driven report accepted")
+	}
+	badLineage := reportFixture(t, server.URL)
+	badLineage.ParentSessionID = "bad\nline"
+	if _, err := Report(badLineage); err == nil {
+		t.Fatal("control character in parent_session_id accepted")
+	}
+}

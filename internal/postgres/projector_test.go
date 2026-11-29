@@ -294,6 +294,40 @@ func TestRuntimeObservationsPreserveControlsAndExpirePresence(t *testing.T) {
 	if run.ControlStatus != current.ControlStatus || run.ControlAction != current.ControlAction || len(run.Capabilities) != 1 || run.Version != 2 || run.Status != "completed" || run.SessionID != domain.ObservedRuntimeID("project", "codex", "agent:worker", "session", "native-thread") {
 		t.Fatalf("control overwrite=%+v", run)
 	}
+
+	agyEvent := domain.Event{
+		ProjectID: "project", SubjectType: domain.ResourceAgent, SubjectID: "agent_opus", SourceSystem: "claude",
+		Type: "agent.observed", OccurredAt: at,
+		Payload: json.RawMessage(`{"agent_id":"agent_opus","instance_id":"claude-mac","display_name":"Opus","status":"active","driver_agent_id":"agent_antigravity","parent_session_id":"phase-1","observed_at":"2026-10-15T12:00:00Z"}`),
+	}
+	agyRaw, err := reduceRuntimeObservation(nil, 0, agyEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var driven domain.Agent
+	if err := json.Unmarshal(agyRaw, &driven); err != nil {
+		t.Fatal(err)
+	}
+	if driven.DriverAgentID != "agent_antigravity" || driven.ParentSessionID != "phase-1" {
+		t.Fatalf("driven agent lineage=%+v", driven)
+	}
+
+	sessEvent := domain.Event{
+		ProjectID: "project", SubjectType: domain.ResourceSession, SubjectID: "sess-opus", SourceSystem: "antigravity",
+		Type: "session.observed", OccurredAt: at,
+		Payload: json.RawMessage(`{"agent_id":"agent_antigravity","session_id":"phase-1","status":"active","driver_agent_id":"agent_lead","parent_session_id":"root-1","observed_at":"2026-10-15T12:00:00Z"}`),
+	}
+	sessRaw, err := reduceRuntimeObservation(nil, 0, sessEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sess domain.Session
+	if err := json.Unmarshal(sessRaw, &sess); err != nil {
+		t.Fatal(err)
+	}
+	if sess.DriverAgentID != "agent_lead" || sess.ParentSessionID != "root-1" {
+		t.Fatalf("session lineage=%+v", sess)
+	}
 }
 
 func TestCoordinationSummaryFailureAttentionWithoutBlockedTask(t *testing.T) {

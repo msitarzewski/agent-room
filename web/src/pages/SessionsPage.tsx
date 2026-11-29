@@ -25,6 +25,8 @@ export function SessionsPage() {
               <div className="card-heading"><div><p className="eyebrow">{session.source.system}</p><h2>{session.conversation_ref || session.external_ref || `Session ${session.id}`}</h2></div><StatusPill value={session.status} /></div>
               <dl className="metadata-row">
                 <div><dt>Agent</dt><dd>{session.agent_id}</dd></div>
+                {session.driver_agent_id ? <div><dt>Driven by</dt><dd>{session.driver_agent_id}</dd></div> : null}
+                {session.parent_session_id ? <div><dt>Parent session</dt><dd><code>{session.parent_session_id}</code></dd></div> : null}
                 <div><dt>Created</dt><dd><RelativeTime value={session.created_at} /></dd></div>
                 <div><dt>Updated</dt><dd><RelativeTime value={session.updated_at} /></dd></div>
                 <div><dt>Reconciled</dt><dd><RelativeTime value={session.last_reconciled_at ?? null} /></dd></div>

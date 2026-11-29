@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
-import type { Approval, Run } from "../api/types";
+import type { Agent, Approval, Run } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import {
   ActionFeedback,
@@ -151,6 +151,38 @@ function RunControls({ run, actorCapabilities, approvals, onChanged }: {
   );
 }
 
+function orderAgentsByDriver(items: Agent[]): Agent[] {
+  const byId = new Map(items.map((agent) => [agent.id, agent]));
+  const childrenByDriver = new Map<string, Agent[]>();
+  const roots: Agent[] = [];
+  for (const agent of items) {
+    if (agent.driver_agent_id && agent.driver_agent_id !== agent.id && byId.has(agent.driver_agent_id)) {
+      const group = childrenByDriver.get(agent.driver_agent_id) ?? [];
+      group.push(agent);
+      childrenByDriver.set(agent.driver_agent_id, group);
+    } else {
+      roots.push(agent);
+    }
+  }
+  const ordered: Agent[] = [];
+  const visited = new Set<string>();
+  const appendWithChildren = (agent: Agent) => {
+    if (visited.has(agent.id)) return;
+    visited.add(agent.id);
+    ordered.push(agent);
+    for (const child of childrenByDriver.get(agent.id) ?? []) {
+      appendWithChildren(child);
+    }
+  };
+  for (const root of roots) {
+    appendWithChildren(root);
+  }
+  for (const agent of items) {
+    appendWithChildren(agent);
+  }
+  return ordered;
+}
+
 export function WorkersPage() {
   const { projectId, projects } = useAuth();
   const agents = useCollection(api.agents);
@@ -158,6 +190,8 @@ export function WorkersPage() {
   const approvals = useCollection(api.approvals);
   const [filter, setFilter] = useState("all");
   const visibleRuns = runs.items.filter((run) => filter === "all" || run.status === filter);
+  const orderedAgents = orderAgentsByDriver(agents.items);
+  const agentNameById = new Map(agents.items.map((agent) => [agent.id, agent.display_name]));
   const actorCapabilities = projects.find((project) => project.id === projectId)?.capabilities ?? [];
 
   return (
@@ -187,16 +221,21 @@ export function WorkersPage() {
           onRetry={() => void agents.reload()}
         >
           <div className="worker-grid">
-            {agents.items.map((agent) => (
-              <article className="worker-card" key={agent.id}>
-                <div className="worker-avatar">{agent.display_name.slice(0, 2).toUpperCase()}</div>
-                <div>
-                  <div className="card-heading"><h3>{agent.display_name}</h3><StatusPill value={agent.status} /></div>
-                  <p>{agent.kind} · {agent.source.system}</p>
-                  <small>Updated <RelativeTime value={agent.updated_at} />{agent.source.external_id ? ` · external ${agent.source.external_id}` : ""}</small>
-                </div>
-              </article>
-            ))}
+            {orderedAgents.map((agent) => {
+              const driverLabel = agent.driver_agent_id
+                ? (agentNameById.get(agent.driver_agent_id) ?? agent.driver_agent_id)
+                : null;
+              return (
+                <article className="worker-card" key={agent.id}>
+                  <div className="worker-avatar">{agent.display_name.slice(0, 2).toUpperCase()}</div>
+                  <div>
+                    <div className="card-heading"><h3>{agent.display_name}</h3><StatusPill value={agent.status} /></div>
+                    <p>{agent.kind} · {agent.source.system}{driverLabel ? ` · driven by ${driverLabel}` : ""}</p>
+                    <small>Updated <RelativeTime value={agent.updated_at} />{agent.source.external_id ? ` · external ${agent.source.external_id}` : ""}</small>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </StatePanel>
       </section>
@@ -214,12 +253,13 @@ export function WorkersPage() {
               {visibleRuns.map((run) => (
                 <article className="detail-card" key={run.id}>
                   <div className="card-heading">
-                    <div><p className="eyebrow">{run.agent_id} · {run.source.system}</p><h3>{run.summary || `Run ${run.id}`}</h3></div>
+                    <div><p className="eyebrow">{run.agent_id} · {run.source.system}{run.driver_agent_id ? ` · driven by ${agentNameById.get(run.driver_agent_id) ?? run.driver_agent_id}` : ""}</p><h3>{run.summary || `Run ${run.id}`}</h3></div>
                     <StatusPill value={run.status} />
                   </div>
                   <dl className="metadata-row">
                     <div><dt>Created</dt><dd><RelativeTime value={run.created_at} /></dd></div>
                     <div><dt>Updated</dt><dd><RelativeTime value={run.updated_at} /></dd></div>
+                    {run.driver_agent_id ? <div><dt>Driven by</dt><dd>{agentNameById.get(run.driver_agent_id) ?? run.driver_agent_id}</dd></div> : null}
                     <div><dt>External ID</dt><dd><code>{run.source.external_id ?? "Not supplied"}</code></dd></div>
                   </dl>
                   <RunControls run={run} actorCapabilities={actorCapabilities} approvals={approvals.items} onChanged={async () => {

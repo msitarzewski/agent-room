@@ -57,6 +57,8 @@ export interface Agent extends Versioned {
   status: Presence;
   capabilities: string[];
   source: Source;
+  driver_agent_id?: Identifier;
+  parent_session_id?: Identifier;
   observed_at?: string;
   presence_expires_at?: string;
 }
@@ -65,6 +67,8 @@ export interface Run extends Versioned {
   agent_id: Identifier;
   session_id?: Identifier;
   task_id?: Identifier;
+  driver_agent_id?: Identifier;
+  parent_session_id?: Identifier;
   status: RunStatus;
   summary?: string;
   control_status?: "pending" | "executing" | "executed" | "failed";
@@ -250,6 +254,8 @@ export interface BriefAcknowledgement {
 export interface WorkSession extends Versioned {
   agent_id: Identifier;
   status: string;
+  driver_agent_id?: Identifier;
+  parent_session_id?: Identifier;
   external_ref?: string;
   conversation_ref?: string;
   source: Source;

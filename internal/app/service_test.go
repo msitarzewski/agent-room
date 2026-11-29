@@ -1168,3 +1168,55 @@ func TestRequestGateApprovalValidationAndDecision(t *testing.T) {
 		t.Fatalf("unexpected event type %q", projectApproval.Event.Type)
 	}
 }
+
+func TestIngestExtendedRuntimesAndLineageValidation(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	repo := newMemoryRepository()
+	service := NewService(repo, nil)
+	service.clock = testClock{now: now}
+	service.ids = &testIDs{}
+	ctx := context.Background()
+
+	for _, runtimeName := range []string{"antigravity", "opencode", "pi"} {
+		agentActor := actor("agent_"+runtimeName, "event:ingest", "source:"+runtimeName)
+		agentPayload, _ := json.Marshal(domain.AgentObservation{
+			AgentID: agentActor.ID, InstanceID: runtimeName + "-mac", DisplayName: runtimeName,
+			Status: "active", DriverAgentID: "agent_lead", ParentSessionID: "sess-lead", ObservedAt: now,
+		})
+		sessionPayload, _ := json.Marshal(domain.SessionObservation{
+			AgentID: agentActor.ID, SessionID: "sess-" + runtimeName, Status: "active",
+			DriverAgentID: "agent_lead", ParentSessionID: "sess-lead", ObservedAt: now,
+		})
+		events := []domain.Event{
+			{ProjectID: "project", SubjectType: domain.ResourceAgent, SubjectID: agentActor.ID, Type: "agent.observed", SourceSystem: runtimeName, SourceEventID: runtimeName + "-a", SourceSequence: 1, Payload: agentPayload},
+			{ProjectID: "project", SubjectType: domain.ResourceSession, SubjectID: "sess-" + runtimeName, Type: "session.observed", SourceSystem: runtimeName, SourceEventID: runtimeName + "-s", SourceSequence: 2, Payload: sessionPayload},
+		}
+		if err := service.Ingest(ctx, agentActor, events); err != nil {
+			t.Fatalf("runtime %s ingest failed: %v", runtimeName, err)
+		}
+	}
+
+	selfActor := actor("agent_antigravity", "event:ingest", "source:antigravity")
+	selfPayload, _ := json.Marshal(domain.AgentObservation{
+		AgentID: selfActor.ID, InstanceID: "agy-mac", DisplayName: "Antigravity",
+		Status: "active", DriverAgentID: selfActor.ID, ObservedAt: now,
+	})
+	if err := service.Ingest(ctx, selfActor, []domain.Event{{
+		ProjectID: "project", SubjectType: domain.ResourceAgent, SubjectID: selfActor.ID, Type: "agent.observed",
+		SourceSystem: "antigravity", SourceEventID: "self-driver", SourceSequence: 1, Payload: selfPayload,
+	}}); err == nil {
+		t.Fatal("self-driven agent observation accepted")
+	}
+
+	badPayload, _ := json.Marshal(domain.AgentObservation{
+		AgentID: selfActor.ID, InstanceID: "agy-mac", DisplayName: "Antigravity",
+		Status: "active", ParentSessionID: "bad\nparent", ObservedAt: now,
+	})
+	if err := service.Ingest(ctx, selfActor, []domain.Event{{
+		ProjectID: "project", SubjectType: domain.ResourceAgent, SubjectID: selfActor.ID, Type: "agent.observed",
+		SourceSystem: "antigravity", SourceEventID: "bad-parent", SourceSequence: 2, Payload: badPayload,
+	}}); err == nil {
+		t.Fatal("control character in parent_session_id accepted")
+	}
+}

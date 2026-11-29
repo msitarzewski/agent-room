@@ -116,7 +116,7 @@ func reduceResource(current json.RawMessage, currentVersion int64, event domain.
 		}
 		return resource, nil
 	}
-	if (event.SourceSystem == "codex" || event.SourceSystem == "claude" || event.SourceSystem == "hermes") && (event.Type == "agent.observed" || event.Type == "session.observed" || event.Type == "run.observed") {
+	if domain.IsRuntimeObservationSource(event.SourceSystem) && (event.Type == "agent.observed" || event.Type == "session.observed" || event.Type == "run.observed") {
 		return reduceRuntimeObservation(current, currentVersion, event)
 	}
 	if event.SubjectType == domain.ResourceBudget && event.Type == "budget.usage_observed" {
@@ -197,6 +197,8 @@ func reduceRuntimeObservation(current json.RawMessage, version int64, event doma
 		agent.DisplayName = input.DisplayName
 		agent.Kind = event.SourceSystem
 		agent.Status = input.Status
+		agent.DriverAgentID = input.DriverAgentID
+		agent.ParentSessionID = input.ParentSessionID
 		if agent.Capabilities == nil {
 			agent.Capabilities = []string{}
 		}
@@ -226,6 +228,8 @@ func reduceRuntimeObservation(current json.RawMessage, version int64, event doma
 		session.Base = base
 		session.AgentID = input.AgentID
 		session.Status = input.Status
+		session.DriverAgentID = input.DriverAgentID
+		session.ParentSessionID = input.ParentSessionID
 		session.Source = domain.Source{System: event.SourceSystem, ExternalID: input.SessionID}
 		at := input.ObservedAt.UTC()
 		session.LastReconciledAt = &at
@@ -249,6 +253,8 @@ func reduceRuntimeObservation(current json.RawMessage, version int64, event doma
 		run.Status = input.Status
 		run.Summary = input.Summary
 		run.TaskID = input.TaskID
+		run.DriverAgentID = input.DriverAgentID
+		run.ParentSessionID = input.ParentSessionID
 		if input.SessionID != "" {
 			run.SessionID = domain.ObservedRuntimeID(event.ProjectID, event.SourceSystem, input.AgentID, "session", input.SessionID)
 		}

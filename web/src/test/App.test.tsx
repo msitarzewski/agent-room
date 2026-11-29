@@ -281,6 +281,59 @@ describe("Agent Room application", () => {
     endpointItems["/api/v1/approvals"] = previous ?? [];
   });
 
+  it("orders driven workers under their driver and shows driver lineage on workers and sessions", async () => {
+    const previousAgents = endpointItems["/api/v1/agents"];
+    const previousRuns = endpointItems["/api/v1/runs"];
+    const previousSessions = endpointItems["/api/v1/sessions"];
+    const baseAgent = (previousAgents?.[0] ?? {
+      id: "agent_base",
+      version: 1,
+      project_id: "project_alpha",
+      created_at: run.created_at,
+      updated_at: run.updated_at,
+      capabilities: [],
+    }) as Record<string, unknown>;
+    endpointItems["/api/v1/agents"] = [
+      { ...baseAgent, id: "agent_opus", display_name: "Opus", kind: "claude", status: "active", driver_agent_id: "agent_agy", source: { system: "claude" } },
+      { ...baseAgent, id: "agent_agy", display_name: "Antigravity", kind: "antigravity", status: "active", source: { system: "antigravity" } },
+      { ...baseAgent, id: "agent_codex", display_name: "Codex", kind: "codex", status: "active", driver_agent_id: "agent_agy", source: { system: "codex" } },
+    ];
+    endpointItems["/api/v1/runs"] = [
+      { ...run, id: "run_driven", agent_id: "agent_opus", driver_agent_id: "agent_agy", summary: "Wave 3 audit" },
+    ];
+    endpointItems["/api/v1/sessions"] = [
+      {
+        id: "sess_driven",
+        version: 1,
+        project_id: "project_alpha",
+        created_at: run.created_at,
+        updated_at: run.updated_at,
+        agent_id: "agent_opus",
+        status: "active",
+        driver_agent_id: "agent_agy",
+        parent_session_id: "phase-1",
+        source: { system: "claude", external_id: "claude-1" },
+      },
+    ];
+    try {
+      const first = await renderPath("/workers");
+      const headings = (await screen.findAllByRole("heading", { level: 3 }))
+        .map((node) => node.textContent)
+        .filter((text) => text === "Antigravity" || text === "Opus" || text === "Codex");
+      expect(headings).toEqual(["Antigravity", "Opus", "Codex"]);
+      expect(screen.getAllByText(/driven by Antigravity/i).length).toBeGreaterThanOrEqual(2);
+      first.unmount();
+
+      await renderPath("/sessions");
+      expect(await screen.findByText("agent_agy")).toBeInTheDocument();
+      expect(screen.getByText("phase-1")).toBeInTheDocument();
+    } finally {
+      endpointItems["/api/v1/agents"] = previousAgents ?? [];
+      endpointItems["/api/v1/runs"] = previousRuns ?? [];
+      endpointItems["/api/v1/sessions"] = previousSessions ?? [];
+    }
+  });
+
   it("reviews a completion claim with the canonical decision value", async () => {
     const user = userEvent.setup();
     const { calls } = await renderPath("/tasks");
