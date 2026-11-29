@@ -1,8 +1,41 @@
 # Progress
 
-**Last updated:** 2026-11-24
+**Last updated:** 2026-11-29
 
 ## Current Phase
+
+2026-11-26–29 multi-agent coordination, privacy hygiene, and runtime lineage
+(PRs #9–#12, live on **`b9e1026`**):
+
+- **Storage compaction & health** (PR #9, `a65b266`): Added `source_receipts`
+  migration, unchanged `project.observed` heartbeat deduplication, hourly 7-day
+  published outbox auto-pruning, `/health` service-token expiry visibility, and
+  MCP read expansion (`list_agents`, `get_project_overview`, `get_return_brief`,
+  `list_timeline`).
+- **Public repository privacy & CLI flags** (PR #10, `defb225`): Removed personal
+  host scripts/topology from tracked files into gitignored `data/local/ops/`,
+  codified Public Repository Privacy Rules in `AGENTS.md` and `projectRules.md`,
+  and fixed `agentroomctl` subcommand flag forwarding.
+- **Multi-project MCP, gate approvals & Inbox clarity** (PR #11, `85af65a`):
+  Opened `/api/v1/mcp` to multi-project tokens (`list_projects` + optional
+  per-call `project_id` strictly enforced against `ServiceIdentity.ProjectIDs`),
+  added `create_task` and `request_approval` (run + task/project gate approvals
+  with bound `sha256:` digests), and separated Done-at-source `inbox` items out
+  of Active work in `TasksPage.tsx`.
+- **Extended runtimes & driver/worker lineage** (PR #12, `b9e1026`): Expanded
+  supported runtimes to `codex`, `claude`, `hermes`, `antigravity`, `opencode`,
+  and `pi` via canonical `domain.IsRuntimeObservationSource`, added optional
+  `driver_agent_id` / `parent_session_id` lineage across backend/CLI/projections,
+  and grouped driven workers under their drivers in `WorkersPage.tsx` and
+  `SessionsPage.tsx`.
+- **Live operations & 3-agent room**: Remote host upgraded and verified on
+  `b9e1026`, local workstation hosting retired, daily verified backups
+  scheduled, and three local coding runtimes (**Antigravity**, **Claude Code**,
+  **Codex**) connected to the live multi-project MCP server with mode-`0600`
+  per-agent tokens and automatic presence hooks under gitignored
+  `data/local/agents/`. See
+  [multi-project MCP and runtime lineage](tasks/2026-11/291126_multi-project-mcp-and-runtime-lineage.md)
+  and [multi-agent waves plan](releases/multi-agent-waves.md).
 
 2026-11-24 operational and observability hardening: fixed Sentry `partial` vs.
 `complete` classification for readable window-aged task archives, added
@@ -169,13 +202,17 @@ earlier automatic-review scope rejection is resolved by that approval. Read the
 
 **Status:** Integration implemented; live Pip configuration pending
 
-### Milestone 7: Production on host_agentroom
+### Milestone 7: Production on Remote Host
 
-**Status:** Simplified promotion mechanism verified; live deployment applying
+**Status:** Complete and live (`b9e1026`; local workstation hosting retired; daily verified backups scheduled; encrypted off-host backup sync remains open)
 
-### Milestone 8: First Orchestrator
+### Milestone 8: Multi-Agent Waves & Hard-Gate Rollups
 
-**Status:** Not started
+**Status:** Foundation complete (PRs #11–#12); wave rollups and external cockpit bridge next
+
+- Multi-project MCP (23 tools), `create_task`, `request_approval`, 6 runtimes, and `driver_agent_id`/`parent_session_id` lineage are live.
+- Live terminal spawning, safe pasting, and human keystroke takeover stay in external terminal cockpits rather than an in-process daemon PTY runner.
+- Next: durable Wave / Hard-Gate grouping & evidence rollups, optional live terminal-cockpit → Agent Room state bridge, and wider multi-project agent token scopes. See [multi-agent waves plan](releases/multi-agent-waves.md).
 
 ### Milestone 9: Voice and Ambient Awareness
 
@@ -183,7 +220,7 @@ earlier automatic-review scope rejection is resolved by that approval. Read the
 
 ### Milestone 10: Vision Pro
 
-**Status:** Local deployment verified; Michael reports immersive mode works (2026-10-15); remaining device acceptance pending
+**Status:** Remote HTTPS deployment live; immersive mode confirmed (2026-10-15); detailed headset comfort/input/frame-pacing acceptance pending
 
 The first observatory reuses the existing control plane and MiradorXR's technical
 patterns. It adds desktop WebGPU/WebGL fallback and dedicated WebGL WebXR, with
@@ -192,23 +229,22 @@ No headset frame-rate or comfort measurement has been claimed.
 
 ## Immediate Next Work
 
-1. Return to the agent-first desktop/spatial interface with real GitHub/source
-   context. Accept dense information/input on the actual Vision Pro and measure
-   comfort/frame pacing before choosing an identifier for signed promotion.
-2. Improve the brief's routine-scan counting and wording at
-   `web/src/pages/AttentionPage.tsx:127`; distinguish source checks from meaningful
-   work updates. Full portfolio provisioning is now complete.
-3. Verify the operator-designated remote machine's platform and deployment
-   configuration before signed promotion; the current Mac deployment is staging
-   for headset testing. The actual host identifier stays in the private runtime
-   record. The July status does not prove current remote activation.
-4. Configure Pip's least-privilege Hermes hooks, Agent Room service token, and
-   MCP tools.
-5. Provision and test the encrypted off-host backup destination.
+1. Expand local agent tokens (**Antigravity**, **Claude Code**, **Codex**) to
+   additional active projects as needed so multi-project coordination becomes
+   everyday workflow across the portfolio.
+2. Build an optional external terminal-cockpit → Agent Room live presence &
+   driver-lineage bridge (streaming exact terminal states & worker trees into
+   `/api/v1/ingest`).
+3. Implement Milestone 8 durable **Wave / Hard-Gate** rollups (grouping gate
+   tasks, owners, attached evidence, and go/no-go approval cards) and polish
+   live agent/gate visibility in `/workspace`.
+4. Configure Pip's (`agent_pip`) least-privilege Hermes hooks, Agent Room
+   service token, and MCP tools once Hermes is back on its primary model.
+5. Provision and test encrypted off-host backup replication and complete
+   physical Vision Pro spatial acceptance.
 
 ## Current Blockers
 
-- repository protection and private vulnerability-reporting configuration
-- remote identity configuration verification; local OIDC is already operational
-- encrypted backup destination and retention
-- Hermes production credential and live hook/MCP configuration
+- encrypted off-host backup destination and restore drill
+- Hermes production credential and live hook/MCP configuration (deferred while on backup model)
+- physical Vision Pro comfort, input, and frame-pacing acceptance on the exact visionOS build

@@ -1,12 +1,33 @@
 # Active Context
 
-**Last updated:** 2026-11-24
+**Last updated:** 2026-11-29
 
 **State:** DOCS
 
 **Substate:** IDLE
 
-**Task status:** Shared-host deployment is live and healthy (`086d31a`). Completed observability, Sentry heartbeat/coverage, CLI token-expiry, Attention brief wording, and shared-host `backup`/`upgrade`/`check` hardening on `feat/shared-host-migration`. [Task record](tasks/2026-11/241126_observability-and-ops-hardening.md)
+**Task status:** Production shared-host deployment is live and verified on **`b9e1026`** (PRs #8–#12 merged; local workstation hosting retired; daily verified backups and 7-day published outbox auto-pruning active; all 99 Sentry projects and GitHub observations live). Three local coding runtimes (**Antigravity**, **Claude Code**, **Codex**) are wired to the shared multi-project MCP room with per-agent mode-`0600` tokens under gitignored `data/local/agents/` and automatic presence hooks.
+
+## Current Milestone & Next Focus (2026-11-29)
+
+- **Shipped across PRs #8–#12 (`f300a6d` → `b9e1026`)**:
+  - PR #8 (`f300a6d`): Sentry `partial`/`complete` age-window fix, heartbeat throttling/coalescing, `agentroomctl doctor` + `service-token expiring`, Attention brief wording, Go `1.26.11` & OSV dependency updates.
+  - PR #9 (`a65b266`): `db/migrations/0003_source_receipts.sql`, unchanged `project.observed` heartbeat deduplication, hourly 7-day `RunOutbox` auto-pruner + `agentroomctl maintenance prune-outbox`, MCP `list_agents`/`get_project_overview`/`get_return_brief`/`list_timeline`, and `/health` `service_tokens` component.
+  - PR #10 (`defb225`): Public repository privacy cleanup (personal shared-host scripts moved to gitignored `data/local/ops/`, personal ports/paths scrubbed, Public Repository Privacy Rules codified in `AGENTS.md` and `memory-bank/projectRules.md`) + `agentroomctl` subcommand flag forwarding fix.
+  - PR #11 (`85af65a`): Multi-project `/api/v1/mcp` (`list_projects` + optional per-call `project_id` strictly bounded by token allowlist), `create_task` & `request_approval` (run + task/project gate approvals) MCP tools, and `TasksPage` Active work vs. Done-at-source inbox separation.
+  - PR #12 (`b9e1026`): Canonical runtime allowlist `domain.IsRuntimeObservationSource` (`codex`, `claude`, `hermes`, `antigravity`, `opencode`, `pi`), optional `driver_agent_id` / `parent_session_id` lineage across domain/CLI/ingestion/projection, and driver-grouped rendering on `WorkersPage` and `SessionsPage`.
+- **Active next release plan**: [Multi-agent waves and cockpit integration](releases/multi-agent-waves.md) — keep Agent Room focused on durable coordination, hard-gate rollups, evidence, and approvals across all projects while external terminal cockpits handle live tab spawning, screen state, and keystroke takeover.
+- **Immediate next choices**:
+  1. Widen local agent tokens beyond `agent-rooms` to additional active projects using multi-project `/api/v1/mcp`.
+  2. Build an optional external terminal-cockpit → Agent Room presence/lineage bridge so live driver/worker trees and exact terminal states stream into `/api/v1/ingest` automatically.
+  3. Build Milestone 8 durable **Wave / Hard-Gate** rollups (grouping gate tasks, owners, evidence, and go/no-go approval cards).
+  4. Onboard Pip (`agent_pip`, Hermes) once off its backup model; complete encrypted off-host backup sync and physical Vision Pro spatial acceptance.
+
+[Latest task record](tasks/2026-11/291126_multi-project-mcp-and-runtime-lineage.md)
+
+## Earlier November 2026 Context
+
+2026-11-24: Completed observability, Sentry heartbeat/coverage, CLI token-expiry, Attention brief wording, and shared-host `backup`/`upgrade`/`check` hardening (`086d31a` → `f300a6d`). [Task record](tasks/2026-11/241126_observability-and-ops-hardening.md)
 
 The Timeline pager and event-type filter went live at 18:58 CST on Nov 18. Signed-in Safari and the production API for a high-volume observed project verified the release. [Timeline task record](tasks/2026-11/181126_timeline-pagination.md)
 

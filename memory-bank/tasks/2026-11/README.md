@@ -2,6 +2,13 @@
 
 ## Completed
 
+### 2026-11-26–29 — Public privacy hygiene, multi-project MCP, gate approvals, and runtime lineage (PRs #10–#12)
+
+- **PR #10 (`defb225`)**: Moved personal shared-host scripts/tests out of tracked files into gitignored `data/local/ops/`, scrubbed personal ports/paths across docs and tests, codified Public Repository Privacy Rules in `AGENTS.md` and `memory-bank/projectRules.md`, and fixed `agentroomctl` subcommand flag forwarding.
+- **PR #11 (`85af65a`)**: Added multi-project `/api/v1/mcp` (`list_projects` + optional per-call `project_id` strictly enforced against `ServiceIdentity.ProjectIDs`), `create_task`, `request_approval` (run + task/project gate approvals with bound `sha256:` digests), and `TasksPage` Active work vs. Done-at-source filtering.
+- **PR #12 (`b9e1026`)**: Added canonical `domain.IsRuntimeObservationSource` (`codex`, `claude`, `hermes`, `antigravity`, `opencode`, `pi`), optional `driver_agent_id`/`parent_session_id` lineage across backend/CLI/projections, and driver-grouped rendering on `WorkersPage` and `SessionsPage`.
+- Upgraded and verified remote Linux/amd64 deployment on `b9e1026`, retired local workstation hosting, scheduled daily verified backups, and wired **Antigravity**, **Claude Code**, and **Codex** to the live multi-project MCP server with automatic presence hooks under gitignored `data/local/agents/`. [Task record](291126_multi-project-mcp-and-runtime-lineage.md) · [Next release plan](../../releases/multi-agent-waves.md)
+
 ### 2026-11-25 — Agent MCP expansion, source_receipts compaction, and token health
 
 - Added `db/migrations/0003_source_receipts.sql`, server-side unchanged `project.observed` heartbeat deduplication, `agentroomctl maintenance prune-outbox`, and hourly 7-day published outbox pruning while keeping `events` strictly append-only.
