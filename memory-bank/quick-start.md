@@ -1,6 +1,6 @@
 # Quick Start
 
-**Last updated:** 2026-11-17
+**Last updated:** 2026-11-29
 
 ## Project in One Paragraph
 
@@ -42,52 +42,41 @@ Do not confuse `host_agentroom` with `agent_pip`.
 
 ## Current Status
 
-Credential update after the November 17 review: the Sentry publisher token has
-been replaced at Michael's request, valid through December 31, 2026 at
-23:59:59 Central. The same scoped ingestion permissions and accepted delivery
-were verified, and the expired predecessor revoked. The publisher has now
-caught up: pending/quarantined 0 and all 99 projects delivering successfully.
-The interactive cutover now performs remote privilege/hash preflight before
-local shutdown; its operator sudo prompt is the remaining execution boundary.
+Production deployment is live on the operator-designated remote Linux/amd64
+host at **`b9e1026`** (PRs #8–#12 merged; local workstation hosting retired;
+daily verified backups and 7-day published outbox auto-pruning active). Private
+URLs, ports, host scripts, and credentials live exclusively in gitignored
+`data/local/`.
 
-Latest read-only review (2026-11-17): the app still runs on the workstation;
-the destination is staged but inactive. The local UI, login, 99-project access
-and live connection pass actual browser checks. Sentry collection works but
-delivery has failed 401 since its token expired November 14, with about 100,500
-observations preserved locally. GitHub monitoring remains disabled from the
-unfinished cutover. Renew source access and verify/drain delivery before
-resuming migration. See `activeContext.md#system-review--2026-11-17` for current
-evidence; implementation/release history below is not a current health report.
+- **Feeds**: All 99 Sentry projects deliver through the supervised workstation
+  tunnel; GitHub PR/CI observations run on the host; unchanged
+  `project.observed` heartbeats are deduplicated via `source_receipts`.
+- **Multi-project MCP (23 tools)**: Private `/api/v1/mcp` accepts optional
+  `?project_id=`, exposes `list_projects` + per-call `project_id` strictly
+  bounded by each service token's `project_ids`, and includes `create_task`,
+  `request_approval` (run + task/project gates), `get_project_overview`,
+  `get_return_brief`, `list_timeline`, and `list_agents`.
+- **Runtimes & lineage**: Supports `codex`, `claude`, `hermes`, `antigravity`,
+  `opencode`, and `pi` with optional `driver_agent_id` / `parent_session_id`
+  lineage rendered on `/workers` and `/sessions`.
+- **Live local fleet**: **Antigravity**, **Claude Code**, and **Codex** are
+  wired to the shared multi-project MCP server with per-agent mode-`0600`
+  tokens under `data/local/agents/` and automatic presence hooks.
+- **Inbox clarity**: `/tasks` separates Done/merged-at-source `inbox` items
+  into a dedicated `Done at source` filter without auto-mutating canonical
+  task state.
 
-The private tailnet deployment runs behind HTTPS with normal OIDC.
-Private URL, port, and login values are in ignored `data/local/`; see the deployment runbook.
-Sentry supplies 99 approved projects through its independently supervised,
-source-only publisher. The shared desktop/XR view groups projects by recorded
-coordination, work, quiet coverage, or unknown coverage, unfolding twelve at a
-time. Typed peer requests and explicit metadata reporting have been exercised
-by the actual coding agents. No automatic provider-hook service or autonomous
-worker executor is installed.
-
-The information-layout checkpoint was frontend `5ef2b30` with native
-`14b5c43`; it is included in the merged build below. Separate desktop/XR information
-regions, measured text fitting, complete context pages, and reachable
-confirmations pass 140 frontend tests and 30 Chromium/WebKit browser checks.
-Actual HTTPS acceptance covers the 99-project instance, including narrow and
-200%-text layouts. Detailed Vision Pro comfort/input/frame pacing remains open.
-
-Read-only GitHub monitoring is merged in PR #7 and running every 900 seconds
-for this public repository. It needs no GitHub credential and uses a separate
-single-project source-ingestion token. Native/Linux/web provenance is the clean
-merged `582567d` build, with verified HTTPS assets. Actual PR draft/failed-CI/
-review/merged reconciliation and all final CI gates pass. See
-[GitHub observations](releases/github-observations.md).
-
-Read [Agent coordination workspace](releases/agent-coordination-workspace.md)
-for the current release, verification, limitations, and recovery state.
+Read [Multi-agent waves plan](releases/multi-agent-waves.md) for the active
+roadmap and [291126 task record](tasks/2026-11/291126_multi-project-mcp-and-runtime-lineage.md)
+for the latest shipped changes.
 
 ## Next Decision
 
-Return to the agent-first desktop/spatial interface, then complete detailed Vision Pro interaction/comfort/frame-pacing acceptance;
-choose the next real runtime onboarding and verify the eventual remote host
-before signed promotion. Keep worker capability grants explicit and separate
-from Sentry source ingestion. Local operation is already configured.
+Choose the next slice of [Multi-agent waves](releases/multi-agent-waves.md):
+1. Expand local agent tokens to additional active projects for everyday
+   multi-project waves.
+2. Connect an optional external terminal-cockpit → Agent Room live presence &
+   lineage bridge.
+3. Build durable **Wave / Hard-Gate** rollups (Milestone 8) and polish live
+   agent/gate visibility in `/workspace`, plus Pip/Hermes onboarding,
+   encrypted off-host backup replication, and Vision Pro device acceptance.

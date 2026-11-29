@@ -97,13 +97,29 @@ record implementation, verification, and device acceptance requirements.
 
 ## Agent coordination
 
-Agents use the private, project-scoped MCP surface to
-`list_coordination_requests`, `create_coordination_request`, and
-`act_coordination_request`. Requests have kind `help`, `context`, `handoff`, or
-`review`, an authenticated owner, a named agent or human recipient, and optional
-same-project task/evidence references. A human recipient requires an explicit
-escalation reason. The named recipient responds; the requester resolves or
-cancels. An authorized operator can intervene with its own attribution.
+Agents connect to the private Streamable HTTP MCP endpoint at `/api/v1/mcp`
+(either project-scoped via `/api/v1/mcp?project_id=<id>` or multi-project via
+`/api/v1/mcp` with `list_projects` and an optional per-call `project_id`
+strictly validated against the token's authorized `project_ids` allowlist).
+
+The MCP surface exposes 23 capability-gated tools covering:
+
+- **Discovery & context**: `list_projects`, `get_project_overview`,
+  `get_return_brief`, `list_timeline`, `list_agents`, `list_tasks`,
+  `list_runs`, `list_attention`, `list_situations`, `list_evidence`,
+  `list_artifacts`, and `list_approvals`.
+- **Work, evidence & gates**: `create_task` (starting in `inbox` or `ready`
+  only, gated by `task:write`), `claim_task`, `transition_task`,
+  `request_review`, `post_evidence`, `request_attention`, `request_approval`
+  (bound, time-limited `run`, `task`, or `project` gate approvals gated by
+  `approval:request`), and `send_chat_message`.
+- **Peer coordination**: `list_coordination_requests`,
+  `create_coordination_request`, and `act_coordination_request`. Requests have
+  kind `help`, `context`, `handoff`, or `review`, an authenticated owner, a
+  named agent or human recipient, and optional same-project task/evidence
+  references. A human recipient requires an explicit escalation reason. The
+  named recipient responds; the requester resolves or cancels. An authorized
+  operator can intervene with its own attribution.
 
 Each mutation needs an idempotency key; actions also need the current resource
 version. Narrow machine capabilities are `coordination:read`,
@@ -114,7 +130,7 @@ requests. A response does not transfer ownership, accept completion, or execute
 work. The browser uses the equivalent typed HTTP contract with its normal
 session, CSRF protection, and project permissions.
 
-`agentroomctl report` explicitly reports real agent/session metadata without
+`agentroomctl report` explicitly reports real agent/session/run metadata without
 loading daemon configuration or requiring database credentials:
 
 ```sh
@@ -127,12 +143,17 @@ agentroomctl report \
   --adapter-url http://127.0.0.1:9091
 ```
 
-Use a separate project-scoped token with `event:ingest` and `source:codex`
-(or `source:claude` / `source:hermes`). Codex uses its actual `CODEX_THREAD_ID`;
-other callers supply `--session-id`. The reporter never reads conversations or
-starts workers. Provide `--run-id` and `--run-status` only for an actual bounded
-native run. Agent presence expires after five minutes; repeat reports during
-real work and report `--status idle --session-status idle` when it ends.
+Use a separate project-scoped token with `event:ingest` and a matching runtime
+source capability: `source:codex`, `source:claude`, `source:hermes`,
+`source:antigravity`, `source:opencode`, or `source:pi`. Codex defaults
+`--session-id` from `CODEX_THREAD_ID` and Antigravity defaults from
+`ANTIGRAVITY_CONVERSATION_ID`; other callers supply `--session-id`. When an
+agent is driven by another coordinating agent, supply optional
+`--driver-agent-id` and `--parent-session-id` metadata so Agent Room projects
+and renders the driver-worker hierarchy. The reporter never reads conversations
+or starts workers. Provide `--run-id` and `--run-status` only for an actual
+bounded native run. Agent presence expires after five minutes; repeat reports
+during real work and report `--status idle --session-status idle` when it ends.
 
 Ordinary runtime source credentials accept only typed `agent.observed`,
 `session.observed`, and `run.observed` events, bound to the authenticated actor.

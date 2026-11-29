@@ -1,8 +1,92 @@
 # Decisions
 
-**Last updated:** 2026-10-15
+**Last updated:** 2026-11-29
 
 Only accepted decisions belong here. Open technical choices remain in `techContext.md` and `build-deployment.md`.
+
+## 2026-11-28: Extended Runtimes, Driver/Worker Lineage, and External Terminal-Cockpit Boundary
+
+**Status:** Accepted and implemented in PR #12 (`b9e1026`).
+
+**Context:** Real multi-agent workflows run heterogeneous lead and worker
+sessions in parallel (for example, an Antigravity lead driving Claude and Codex
+workers in live terminal tabs) while also spanning `opencode`, `pi`, and
+`hermes`. Agent Room previously only accepted `codex`, `claude`, and `hermes`
+runtime observations and had no way to represent which coordinating agent was
+driving a worker's session or run.
+
+**Decision:** Centralize allowed runtime reporters in
+`domain.IsRuntimeObservationSource` (`codex`, `claude`, `hermes`,
+`antigravity`, `opencode`, `pi`) and add optional bounded `driver_agent_id` and
+`parent_session_id` lineage fields to `Agent`, `Session`, `Run`, their typed
+observations, `agentroomctl report`, and the `/workers` and `/sessions` views.
+Keep live terminal spawning, bracketed pasting, screen-level permission
+detection, and human keystroke takeover in external terminal cockpits rather
+than building an in-process PTY runner inside `agentroomd`.
+
+**Consequences:** Agent Room remains the durable coordination, gate, evidence,
+and approval record that outlives closed tabs and host reboots, while mirroring
+real driver-worker trees across heterogeneous runtimes. Self-driving loops
+(`driver_agent_id == actor.ID`) are rejected at both CLI and ingestion
+boundaries.
+
+**References:** `internal/domain/models.go`; `internal/adapters/reporter.go`;
+`internal/app/service.go`; `internal/postgres/projector.go`;
+`web/src/pages/WorkersPage.tsx`; `releases/multi-agent-waves.md`.
+
+## 2026-11-27: Multi-Project Scoped MCP and Bound Gate Approvals
+
+**Status:** Accepted and implemented in PR #11 (`85af65a`).
+
+**Context:** Pinning `/api/v1/mcp` to a single `?project_id=` query parameter
+forced one MCP server entry per project and prevented agents working across a
+multi-project portfolio from discovering authorized projects. Agents also
+lacked MCP tools to create structured gate tasks or submit formal human
+approval requests for non-run decisions (such as launching a multi-agent wave).
+
+**Decision:** Allow `/api/v1/mcp` (and only `/api/v1/mcp`) to authenticate a
+service token without a query `project_id`, expose `list_projects`, and accept
+an optional per-call `project_id` on every tool strictly checked against
+`ServiceIdentity.ProjectIDs` (preserving 100% compatibility with
+`/api/v1/mcp?project_id=...` URLs and keeping `?project_id=` mandatory on
+`/api/v1/ingest`, `/api/v1/requests`, and `/api/v1/overview`). Add `create_task`
+(starting in `inbox` or `ready` only, gated by `task:write`) and
+`request_approval` (reusing `RequestRunApproval` for runs and adding
+`RequestGateApproval` with bound `sha256:` digests and `<=24h` expiry for
+`task`/`project` gates, gated by `approval:request`).
+
+**Consequences:** One MCP server entry per agent scales to any set of
+authorized projects without weakening project isolation. Agents can propose
+structured gate tasks and formal approval cards directly into `/approvals`
+while humans retain exclusive decision authority (`approval:decide`).
+
+**References:** `internal/auth/manager.go`; `internal/httpapi/server.go`;
+`internal/httpapi/mcp.go`; `internal/app/service.go`;
+`tasks/2026-11/291126_multi-project-mcp-and-runtime-lineage.md`.
+
+## 2026-11-26: Public Repository Privacy Boundary
+
+**Status:** Accepted and codified in PR #10 (`defb225`).
+
+**Context:** `msitarzewski/agent-room` is a public repository. Host-specific
+shared-host scripts, personal port mappings, service account names, and
+host-specific filesystem paths had accumulated in `deploy/`, tests, and
+Memory Bank documentation during migration work.
+
+**Decision:** Never commit personal machine/host names, private Tailscale/DNS
+domains, non-loopback IP addresses, personal port mappings, host-specific
+script paths or service account names, private project names, or credentials to
+any tracked file, commit message, PR description, or `memory-bank/` entry. Keep
+all personal deployment scripts, host metadata, and per-agent runtime tokens
+under gitignored `data/local/`. Retain Michael's name as part of the public
+project brand.
+
+**Consequences:** Personal shared-host scripts live under `data/local/ops/` and
+reusable local agent helpers/tokens live under `data/local/agents/`. Tracked
+docs describe architectural patterns generically using loopback examples.
+
+**References:** `AGENTS.md#non-negotiables`; `projectRules.md#public-repository-privacy-rules`;
+`tasks/2026-11/291126_multi-project-mcp-and-runtime-lineage.md`.
 
 ## 2026-10-15: Agents Are the Primary Participants
 
