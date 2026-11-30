@@ -706,6 +706,12 @@ func TestManagerDatabaseSecurityBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if allowVisible, err := manager.ProjectsForService(ctx, allowIdentity); err != nil || len(allowVisible) != 1 || allowVisible[0]["id"] != "auth-project" {
+			t.Fatalf("allowlist ProjectsForService=%+v err=%v", allowVisible, err)
+		}
+		if _, _, err := manager.EnsureProjectForService(ctx, fleetIdentity, "other-project", "Other Project"); !errors.Is(err, app.ErrDenied) {
+			t.Fatalf("fleet token probed excluded existing project: err=%v", err)
+		}
 		if _, _, err := manager.EnsureProjectForService(ctx, allowIdentity, "other-project", "Other Project"); !errors.Is(err, app.ErrDenied) {
 			t.Fatalf("allowlist token probed unauthorized existing project: err=%v", err)
 		}
