@@ -591,6 +591,163 @@ func TestManagerDatabaseSecurityBoundaries(t *testing.T) {
 			t.Fatalf("default OIDC profile=%+v returnTo=%q", defaultSession.User, defaultReturnTo)
 		}
 	})
+
+	t.Run("fleet access tokens, per-project opt-out, participants, and agent project creation", func(t *testing.T) {
+		// Grant operator resource:write on auth-project so auto-membership on agent-created projects is verified.
+		if _, err := repository.Pool().Exec(ctx,
+			`UPDATE project_memberships SET capabilities=ARRAY['resource:read','resource:write','task:write']::text[] WHERE project_id='auth-project' AND user_id='operator'`,
+		); err != nil {
+			t.Fatal(err)
+		}
+		// Invalid fleet token inputs fail closed.
+		past := time.Now().Add(-time.Minute)
+		farFuture := time.Now().Add(91 * 24 * time.Hour)
+		for _, bad := range []struct {
+			id, name, actor string
+			excluded, caps  []string
+			expiry          *time.Time
+		}{
+			{"", "Fleet", "agent:fleet", nil, []string{"task:read"}, nil},
+			{"bad-past", "Fleet", "agent:fleet", nil, []string{"task:read"}, &past},
+			{"bad-far", "Fleet", "agent:fleet", nil, []string{"task:read"}, &farFuture},
+			{"bad-wild", "Fleet", "agent:fleet", []string{"*"}, []string{"task:read"}, nil},
+			{"bad-dup", "Fleet", "agent:fleet", []string{"auth-project", "auth-project"}, []string{"task:read"}, nil},
+			{"bad-missing", "Fleet", "agent:fleet", []string{"absent-project"}, []string{"task:read"}, nil},
+		} {
+			if _, err := CreateFleetServiceTokenWithMetadata(ctx, repository.Pool(), bad.id, bad.name, bad.actor, bad.excluded, bad.caps, bad.expiry); err == nil {
+				t.Fatalf("invalid fleet token accepted: %+v", bad)
+			}
+		}
+
+		fleetToken, err := CreateFleetServiceTokenWithMetadata(
+			ctx, repository.Pool(), "fleet-one", "Fleet Agent", "agent:fleet",
+			[]string{"other-project"}, []string{"task:read", "project:create"}, nil,
+		)
+		if err != nil || fleetToken.Token == "" {
+			t.Fatalf("CreateFleetServiceTokenWithMetadata err=%v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/mcp", nil)
+		req.Header.Set("Authorization", "Bearer "+fleetToken.Token)
+
+		// Fleet token connects with empty project_id and sees auth-project (not excluded other-project).
+		fleetIdentity, err := manager.ResolveServiceToken(ctx, req, "")
+		if err != nil || fleetIdentity.ProjectScope != ProjectScopeAllExcept {
+			t.Fatalf("fleet resolve empty project identity=%+v err=%v", fleetIdentity, err)
+		}
+		if _, err := manager.ResolveServiceToken(ctx, req, "auth-project"); err != nil {
+			t.Fatalf("fleet resolve auth-project err=%v", err)
+		}
+		if _, err := manager.ResolveServiceToken(ctx, req, "other-project"); !errors.Is(err, app.ErrDenied) {
+			t.Fatalf("excluded project resolved: err=%v", err)
+		}
+		if _, err := manager.ResolveServiceToken(ctx, req, "missing-project"); !errors.Is(err, app.ErrDenied) {
+			t.Fatalf("missing project resolved: err=%v", err)
+		}
+		if allowed, err := manager.ServiceTokenAllowsProject(ctx, fleetIdentity, ""); err != nil || allowed {
+			t.Fatalf("empty project allowed=%v err=%v", allowed, err)
+		}
+
+		visible, err := manager.ProjectsForService(ctx, fleetIdentity)
+		if err != nil || len(visible) != 1 || visible[0]["id"] != "auth-project" {
+			t.Fatalf("fleet visible=%+v err=%v", visible, err)
+		}
+
+		// Disabling fleet access on auth-project immediately denies fleet tokens.
+		if err := repository.SetProjectFleetAccess(ctx, "auth-project", false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := manager.ResolveServiceToken(ctx, req, "auth-project"); !errors.Is(err, app.ErrDenied) {
+			t.Fatalf("fleet-disabled project permitted: err=%v", err)
+		}
+		if _, _, err := manager.EnsureProjectForService(ctx, fleetIdentity, "auth-project", "Auth Project"); !errors.Is(err, app.ErrDenied) {
+			t.Fatalf("EnsureProjectForService on disabled project err=%v, want ErrDenied", err)
+		}
+		if err := repository.SetProjectFleetAccess(ctx, "auth-project", true); err != nil {
+			t.Fatal(err)
+		}
+		if err := repository.SetProjectFleetAccess(ctx, "", false); err == nil {
+			t.Fatal("empty project id accepted by SetProjectFleetAccess")
+		}
+		if err := repository.SetProjectFleetAccess(ctx, "nonexistent", false); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("missing project SetProjectFleetAccess err=%v", err)
+		}
+
+		// Agent creates a new project by choice (auto-slugified, auto-grants active human operators).
+		if _, _, err := manager.EnsureProjectForService(ctx, fleetIdentity, "", ""); err == nil {
+			t.Fatal("empty project name accepted")
+		}
+		if _, _, err := manager.EnsureProjectForService(ctx, fleetIdentity, "..", "Bad Slug"); err == nil {
+			t.Fatal("invalid project slug accepted")
+		}
+		createdProj, created, err := manager.EnsureProjectForService(ctx, fleetIdentity, "", "Agent Onboarded Repo")
+		if err != nil || !created || createdProj.ID != "agent-onboarded-repo" || !createdProj.FleetAccessEnabled {
+			t.Fatalf("EnsureProjectForService project=%+v created=%v err=%v", createdProj, created, err)
+		}
+		// Idempotent re-call returns created=false.
+		replayedProj, replayedCreated, err := manager.EnsureProjectForService(ctx, fleetIdentity, "agent-onboarded-repo", "Agent Onboarded Repo")
+		if err != nil || replayedCreated || replayedProj.ID != "agent-onboarded-repo" {
+			t.Fatalf("idempotent EnsureProjectForService project=%+v created=%v err=%v", replayedProj, replayedCreated, err)
+		}
+
+		// Human operator automatically has membership and appears in ListProjectParticipants (disabled users excluded).
+		participants, err := manager.ListProjectParticipants(ctx, "agent-onboarded-repo")
+		if err != nil || len(participants) != 1 || participants[0].ID != "operator" || participants[0].Type != "human" {
+			t.Fatalf("participants=%+v err=%v", participants, err)
+		}
+
+		// Allowlist token with project:create gets new project appended, and cannot probe unauthorized existing projects.
+		allowlistToken, err := CreateServiceTokenWithMetadata(ctx, repository.Pool(), "allow-creator", "Allowlist Creator", "agent:allow", []string{"auth-project"}, []string{"project:create", "task:read"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowReq := httptest.NewRequest(http.MethodPost, "/api/v1/mcp", nil)
+		allowReq.Header.Set("Authorization", "Bearer "+allowlistToken.Token)
+		allowIdentity, err := manager.ResolveServiceToken(ctx, allowReq, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if allowVisible, err := manager.ProjectsForService(ctx, allowIdentity); err != nil || len(allowVisible) != 1 || allowVisible[0]["id"] != "auth-project" {
+			t.Fatalf("allowlist ProjectsForService=%+v err=%v", allowVisible, err)
+		}
+		if _, _, err := manager.EnsureProjectForService(ctx, fleetIdentity, "other-project", "Other Project"); !errors.Is(err, app.ErrDenied) {
+			t.Fatalf("fleet token probed excluded existing project: err=%v", err)
+		}
+		if _, _, err := manager.EnsureProjectForService(ctx, allowIdentity, "other-project", "Other Project"); !errors.Is(err, app.ErrDenied) {
+			t.Fatalf("allowlist token probed unauthorized existing project: err=%v", err)
+		}
+		allowProj, allowCreated, err := manager.EnsureProjectForService(ctx, allowIdentity, "allow-created", "Allow Created")
+		if err != nil || !allowCreated || allowProj.ID != "allow-created" {
+			t.Fatalf("allowlist create project=%+v created=%v err=%v", allowProj, allowCreated, err)
+		}
+		if _, err := manager.ResolveServiceToken(ctx, allowReq, "allow-created"); err != nil {
+			t.Fatalf("allowlist token did not gain access to newly created project: err=%v", err)
+		}
+
+		// Revoking a fleet token audits cleanly and fails closed on subsequent use.
+		alreadyRevoked, err := RevokeServiceToken(ctx, repository.Pool(), "fleet-one")
+		if err != nil || alreadyRevoked {
+			t.Fatalf("revoke fleet token already=%v err=%v", alreadyRevoked, err)
+		}
+		if _, err := manager.ResolveServiceToken(ctx, req, "auth-project"); !errors.Is(err, ErrUnauthenticated) {
+			t.Fatalf("revoked fleet token resolved: err=%v", err)
+		}
+
+		// Cancelled contexts propagate query errors cleanly across fleet/participant helpers.
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := manager.ProjectsForService(canceled, fleetIdentity); err == nil {
+			t.Fatal("expected error on cancelled ProjectsForService")
+		}
+		if _, err := manager.ServiceTokenAllowsProject(canceled, fleetIdentity, "auth-project"); err == nil {
+			t.Fatal("expected error on cancelled ServiceTokenAllowsProject")
+		}
+		if _, err := manager.ListProjectParticipants(canceled, "auth-project"); err == nil {
+			t.Fatal("expected error on cancelled ListProjectParticipants")
+		}
+		if _, _, err := manager.EnsureProjectForService(canceled, fleetIdentity, "cancelled-proj", "Cancelled"); err == nil {
+			t.Fatal("expected error on cancelled EnsureProjectForService")
+		}
+	})
 }
 
 func writeTestJSON(t *testing.T, writer http.ResponseWriter, value any) {

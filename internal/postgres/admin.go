@@ -83,6 +83,27 @@ func (r *Repository) EnsureProject(ctx context.Context, id, name string) (bool, 
 	return true, nil
 }
 
+// SetProjectFleetAccess toggles whether default-allow ("all_except") fleet service tokens
+// may access this project. Explicit allowlist tokens remain governed by their project_ids.
+func (r *Repository) SetProjectFleetAccess(ctx context.Context, id string, enabled bool) error {
+	if id == "" {
+		return errors.New("project id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `UPDATE projects SET fleet_access_enabled=$1,version=version+1,updated_at=now() WHERE id=$2`, enabled, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return auditAdmin(ctx, tx, "project.fleet_access", "project", id, map[string]any{"fleet_access_enabled": enabled})
+}
+
 func (r *Repository) GrantMembership(ctx context.Context, projectID, oidcSubject, email string, capabilities []string) error {
 	if err := validateCapabilities(capabilities); err != nil {
 		return err

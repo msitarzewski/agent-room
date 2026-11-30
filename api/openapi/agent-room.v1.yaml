@@ -955,6 +955,7 @@ components:
         name: {type: string}
         version: {type: integer, format: int64, minimum: 1}
         updated_at: {type: string, format: date-time}
+        fleet_access_enabled: {type: boolean}
         capabilities: {type: array, items: {type: string}}
     ProjectSummaryPage:
       type: object

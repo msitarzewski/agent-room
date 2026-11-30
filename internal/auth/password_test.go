@@ -160,3 +160,26 @@ func TestUnconfiguredOIDCAndSessionJSON(t *testing.T) {
 		t.Fatalf("session JSON=%s", encoded)
 	}
 }
+
+func TestProjectIDSlugifyAndValidation(t *testing.T) {
+	t.Parallel()
+	if got := SlugifyProjectID("  Sample App 2!  "); got != "sample-app-2" {
+		t.Fatalf("SlugifyProjectID=%q, want sample-app-2", got)
+	}
+	if got := SlugifyProjectID(strings.Repeat("a", 80)); len(got) != 64 {
+		t.Fatalf("long slug len=%d, want 64", len(got))
+	}
+	if got := SlugifyProjectID("!!!"); got != "" {
+		t.Fatalf("empty slug=%q", got)
+	}
+	for _, valid := range []string{"sample-repo", "a", "repo_1.2"} {
+		if err := ValidateProjectID(valid); err != nil {
+			t.Fatalf("valid id %q rejected: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", ".", "..", "-bad", "BadCase", "has space", strings.Repeat("a", 65)} {
+		if err := ValidateProjectID(invalid); err == nil {
+			t.Fatalf("invalid id %q accepted", invalid)
+		}
+	}
+}

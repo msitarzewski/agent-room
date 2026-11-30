@@ -135,8 +135,15 @@ func run() error {
 		capabilities := []string{"resource:read", "resource:write", "event:read", "event:ingest", "overview:read", "task:transition", "attention:manage", "approval:request", "approval:decide", "claim:review", "run:pause", "run:resume", "run:cancel", "run:message", "run:redirect"}
 		return repo.Bootstrap(ctx, command[1], command[2], command[3], command[4], capabilities)
 	case "project":
+		if len(command) == 4 && command[1] == "fleet-access" && (command[3] == "enable" || command[3] == "disable") {
+			enabled := command[3] == "enable"
+			if err := repo.SetProjectFleetAccess(ctx, command[2], enabled); err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{"project_id": command[2], "fleet_access_enabled": enabled})
+		}
 		if len(command) != 4 || (command[1] != "create" && command[1] != "ensure") {
-			return errors.New("usage: agentroomctl project create|ensure <project-id> <project-name>")
+			return errors.New("usage: agentroomctl project create|ensure <project-id> <project-name> | fleet-access <project-id> enable|disable")
 		}
 		if command[1] == "ensure" {
 			created, err := repo.EnsureProject(ctx, command[2], command[3])
@@ -201,8 +208,27 @@ func run() error {
 				return err
 			}
 			return json.NewEncoder(os.Stdout).Encode(created)
+		case (len(command) == 6 || len(command) == 7 || len(command) == 8) && command[1] == "create-fleet":
+			var expiry *time.Time
+			if len(command) >= 7 && command[6] != "" {
+				days, err := strconv.Atoi(command[6])
+				if err != nil || days < 1 || days > 90 {
+					return errors.New("expiry-days must be an integer from 1 to 90")
+				}
+				value := time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour)
+				expiry = &value
+			}
+			var excluded []string
+			if len(command) == 8 {
+				excluded = splitCapabilities(command[7])
+			}
+			created, err := auth.CreateFleetServiceTokenWithMetadata(ctx, repo.Pool(), command[2], command[3], command[4], excluded, splitCapabilities(command[5]), expiry)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(created)
 		default:
-			return errors.New("usage: agentroomctl service-token create <id> <name> <actor-id> <project-id[,project-id...]> <capability,...> [expiry-days] | list | expiring [window-days] | revoke <id>")
+			return errors.New("usage: agentroomctl service-token create <id> <name> <actor-id> <project-id[,project-id...]> <capability,...> [expiry-days] | create-fleet <id> <name> <actor-id> <capability,...> [expiry-days] [exclude-project-id,...] | list | expiring [window-days] | revoke <id>")
 		}
 	default:
 		return fmt.Errorf("unknown command %q", command[0])
