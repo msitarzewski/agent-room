@@ -17,6 +17,8 @@ const navigation = [
   { to: "/sessions", label: "Sessions", glyph: "◎" },
 ];
 
+const PORTFOLIO_OPTION = "__portfolio__";
+
 export function AppShell({ children, pathname, navigate }: {
   children: ReactNode;
   pathname: string;
@@ -24,19 +26,50 @@ export function AppShell({ children, pathname, navigate }: {
 }) {
   const { session, projects, projectId, setProjectId, logout } = useAuth();
   const stream = useStream();
+  const isPortfolio = pathname === "/portfolio";
+  const activeProject = projects.find((project) => project.id === projectId) ?? null;
+
+  const handleNavClick = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      navigate(to);
+    }
+  };
 
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to content</a>
       <aside className="sidebar" aria-label="Primary">
-        <div className="brand">
+        <a
+          href="/portfolio"
+          className={isPortfolio ? "brand brand--active" : "brand"}
+          aria-current={isPortfolio ? "page" : undefined}
+          onClick={handleNavClick("/portfolio")}
+        >
           <span className="brand-mark" aria-hidden="true">AR</span>
-          <div><strong>Agent Room</strong><span>Human control plane</span></div>
-        </div>
+          <div><strong>Agent Room</strong><span>Portfolio &amp; control plane</span></div>
+        </a>
         <label className="project-picker" htmlFor="project-id">
           <span>Project</span>
-          <select id="project-id" value={projectId ?? ""} onChange={(event) => setProjectId(event.target.value)} disabled={projects.length === 0}>
-            {projects.length === 0 ? <option value="">No authorized projects</option> : null}
+          <select
+            id="project-id"
+            value={projects.length === 0 ? "" : isPortfolio ? PORTFOLIO_OPTION : (projectId ?? "")}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (next === PORTFOLIO_OPTION) {
+                navigate("/portfolio");
+                return;
+              }
+              setProjectId(next);
+              if (isPortfolio) {
+                navigate(`/workspace?project=${encodeURIComponent(next)}`);
+              }
+            }}
+            disabled={projects.length === 0}
+          >
+            {projects.length === 0 ? <option value="">No authorized projects</option> : (
+              <option value={PORTFOLIO_OPTION}>All projects (Portfolio)</option>
+            )}
             {projects.map((project) => <option value={project.id} key={project.id}>{project.name}</option>)}
           </select>
         </label>
@@ -48,12 +81,7 @@ export function AppShell({ children, pathname, navigate }: {
                   href={item.to}
                   className={pathname === item.to || (!item.end && pathname.startsWith(`${item.to}/`)) ? "active" : undefined}
                   aria-current={pathname === item.to ? "page" : undefined}
-                  onClick={(event: MouseEvent<HTMLAnchorElement>) => {
-                    if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-                      event.preventDefault();
-                      navigate(item.to);
-                    }
-                  }}
+                  onClick={handleNavClick(item.to)}
                 >
                   <span aria-hidden="true">{item.glyph}</span>{item.label}
                 </a>
@@ -75,7 +103,12 @@ export function AppShell({ children, pathname, navigate }: {
             <span className={`presence-dot presence-dot--${stream.status}`} aria-hidden="true" />
             <span>Live stream</span>
             <StatusPill value={stream.status} />
-            {stream.lastMessageAt ? <span className="muted">Last project activity <RelativeTime value={stream.lastMessageAt} /></span> : null}
+            {stream.lastMessageAt ? (
+              <span className="muted">
+                {isPortfolio && activeProject ? `Last ${activeProject.name} activity ` : "Last project activity "}
+                <RelativeTime value={stream.lastMessageAt} />
+              </span>
+            ) : null}
             <details className="stream-health"><summary>Connection details</summary><div className="stream-health__body">
               <p>Connection opened {stream.connectedAt ? <RelativeTime value={stream.connectedAt} /> : "Not established"}</p>
               <p>Last message received {stream.lastReceivedAt ? <RelativeTime value={stream.lastReceivedAt} /> : "Waiting for a message"}</p>

@@ -105,6 +105,32 @@ function mockApi(options: FetchOptions = {}) {
     if (url.pathname === "/api/v1/brief") {
       return Promise.resolve(Response.json(options.brief ?? projectBrief));
     }
+    if (url.pathname === "/api/v1/overview") {
+      const id = url.searchParams.get("project_id") ?? "project_alpha";
+      return Promise.resolve(Response.json({
+        project_id: id,
+        counts: { task: 1, attention: 1 },
+        event_cursor: 42,
+        generated_at: semanticEvent.occurred_at,
+        sources: [],
+        coordination: {
+          complete: true,
+          truncated: false,
+          counts: { running_work: 0, agent_presence: 0, unfinished_tasks: 1, blocked_tasks: 0, canonical_blocked_tasks: 0, source_blocked_tasks: 0, requests: 0, reviews: 0, human_escalations: 0, human_approvals: 0 },
+          items: [],
+        },
+      }));
+    }
+    if (url.pathname === "/api/v1/workspace") {
+      const id = url.searchParams.get("project_id") ?? "project_alpha";
+      return Promise.resolve(Response.json({
+        project_id: id,
+        cursor: 42,
+        generated_at: semanticEvent.occurred_at,
+        resources: { tasks: [], agents: [], runs: [], attention: [], evidence: [], artifacts: [], claims: [], approvals: [], requests: [] },
+        sources: [],
+      }));
+    }
     const items = options.empty ? [] : (endpointItems[url.pathname] ?? []);
     return Promise.resolve(Response.json({ items, next_cursor: null }));
   }));
@@ -843,5 +869,37 @@ describe("Agent Room application", () => {
     expect(screen.queryByText("task · task_1")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Older" }));
     expect(await screen.findByText("task · task_1")).toBeInTheDocument();
+  });
+
+  it("navigates to the portfolio dashboard from the brand area and syncs the project selector", async () => {
+    const user = userEvent.setup();
+    const projectList: Project[] = [
+      { id: "project_alpha", name: "Agent Room", version: 1, updated_at: semanticEvent.occurred_at, capabilities: ["*"] },
+      { id: "project_beta", name: "Beta", version: 1, updated_at: semanticEvent.occurred_at, capabilities: ["*"] },
+    ];
+    await renderPath("/tasks", { projects: projectList });
+    expect(await screen.findByRole("heading", { name: "Tasks & review" })).toBeInTheDocument();
+    const brandLink = screen.getByRole("link", { name: /Agent Room/i });
+    expect(brandLink).toHaveAttribute("href", "/portfolio");
+
+    await user.click(brandLink);
+    expect(await screen.findByRole("heading", { name: "Portfolio dashboard" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/portfolio");
+    expect(brandLink).toHaveAttribute("aria-current", "page");
+    expect(screen.getByLabelText("Project")).toHaveValue("__portfolio__");
+
+    await user.selectOptions(screen.getByLabelText("Project"), "project_beta");
+    expect(await screen.findByRole("heading", { level: 1, name: "Beta" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/workspace");
+    expect(window.location.search).toBe("?project=project_beta");
+    expect(screen.getByLabelText("Project")).toHaveValue("project_beta");
+
+    await user.selectOptions(screen.getByLabelText("Project"), "__portfolio__");
+    expect(await screen.findByRole("heading", { name: "Portfolio dashboard" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/portfolio");
+
+    await user.click(within(screen.getByRole("navigation", { name: "Primary navigation" })).getByRole("link", { name: /Tasks & review/ }));
+    expect(await screen.findByRole("heading", { name: "Tasks & review" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Project")).toHaveValue("project_beta");
   });
 });

@@ -79,7 +79,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-async function openPage(path = "/workspace") {
+async function openPage(path = "/portfolio") {
   window.history.replaceState({}, "", path);
   const result = render(<WorkspacePage />);
   await screen.findByTestId("scene-boundary");
@@ -211,11 +211,12 @@ describe("observatory navigation and evidence", () => {
 
   it("opens a project, follows actual task/dependency/evidence links, and returns to portfolio", async () => {
     const user = userEvent.setup();
-    const { container } = await openPage();
-    expect(screen.getByRole("heading", { name: "Your observatory" })).toBeInTheDocument();
+    const { container } = await openPage("/portfolio");
+    expect(screen.getByRole("heading", { name: "Portfolio dashboard" })).toBeInTheDocument();
     expect(await screen.findAllByText("123 tasks · 4 attention records")).toHaveLength(2);
     await user.click(directory().getByRole("button", { name: /Agent Room/ }));
     expect(harness.auth.setProjectId).toHaveBeenCalledWith("project_alpha");
+    expect(window.location.pathname).toBe("/workspace");
     expect(new URLSearchParams(window.location.search).get("project")).toBe("project_alpha");
     expect(harness.sceneProps?.activeProjectId).toBe("project_alpha");
     await user.click(directory().getByRole("button", { name: /Build secure session flow/ }));
@@ -237,7 +238,49 @@ describe("observatory navigation and evidence", () => {
     expect(inspector().getByText("No evidence linked to this task.")).toBeInTheDocument();
     await user.click(screen.getByRole("navigation", { name: "Workspace location" }).querySelector("button")!);
     expect(screen.getByRole("heading", { name: "Your project directory" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/portfolio");
     expect(window.location.search).toBe("");
+  });
+
+  it("scopes /workspace strictly to the selected project without leaking other projects' coordination items", async () => {
+    const alphaWork = { kind: "run" as const, resource_type: "run", id: run.id, task_id: task.id, title: "Alpha active run", status: "running", owner_id: agent.id, owner_name: "Builder", updated_at: run.updated_at, human_escalation: false, source_system: "codex" };
+    const betaBlocker = { kind: "blocker" as const, resource_type: "task", id: "beta_task", task_id: "beta_task", title: "Other project blocker", status: "source:Blocked", updated_at: task.updated_at, human_escalation: false, source_system: "sentry" };
+    const betaEscalation = { kind: "request" as const, resource_type: "coordination_request", id: "beta_req", title: "Other project escalation", status: "open", owner_id: "agent_other", owner_name: "Other", recipient: { type: "human" as const, id: "human_operator" }, recipient_name: "Michael", request_kind: "context" as const, updated_at: task.updated_at, human_escalation: true };
+    vi.mocked(loadPortfolio).mockResolvedValue({
+      project_alpha: { ...portfolioEntry(projects[0]!), overview: { ...portfolioEntry(projects[0]!).overview!, coordination: summary({ running_work: 1 }, [alphaWork]) } },
+      project_beta: { ...portfolioEntry(projects[1]!), overview: { ...portfolioEntry(projects[1]!).overview!, coordination: summary({ blocked_tasks: 1, human_escalations: 1 }, [betaBlocker, betaEscalation]) } },
+    });
+    const { rerender } = await openPage("/workspace");
+    expect(screen.getByRole("heading", { level: 1, name: "Agent Room" })).toBeInTheDocument();
+    expect(harness.sceneProps?.activeProjectId).toBe("project_alpha");
+    expect(vi.mocked(loadPortfolio).mock.calls[0]?.[0].map((p) => p.id)).toEqual(["project_alpha"]);
+    const coordination = within(await screen.findByRole("region", { name: "Coordination 1" }));
+    expect(coordination.getByText("Alpha active run")).toBeInTheDocument();
+    expect(coordination.queryByText("Other project blocker")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Human escalations 0" })).toHaveTextContent("No explicit human escalation is recorded in this project.");
+
+    harness.auth.projectId = "project_beta";
+    rerender(<WorkspacePage />);
+    expect(screen.getByRole("heading", { level: 1, name: "Sentry" })).toBeInTheDocument();
+    expect(harness.sceneProps?.activeProjectId).toBe("project_beta");
+    const betaCoord = within(await screen.findByRole("region", { name: "Coordination 1" }));
+    expect(betaCoord.getByText("Other project blocker")).toBeInTheDocument();
+    expect(betaCoord.queryByText("Alpha active run")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Human escalations 1" })).toHaveTextContent("Other project escalation");
+  });
+
+  it("shows real portfolio summary statistics on /portfolio without single-project attention mismatch", async () => {
+    vi.mocked(loadPortfolio).mockResolvedValue({
+      project_alpha: { ...portfolioEntry(projects[0]!), overview: { project_id: "project_alpha", counts: { task: 10, attention: 2 }, event_cursor: 42, generated_at: "2026-10-13T18:00:00Z", coordination: summary({ running_work: 1, agent_presence: 2, blocked_tasks: 1, requests: 1, reviews: 1, human_escalations: 1, human_approvals: 1 }) } },
+      project_beta: { ...portfolioEntry(projects[1]!), overview: { project_id: "project_beta", counts: { task: 5, attention: 1 }, event_cursor: 12, generated_at: "2026-10-13T18:00:00Z", coordination: summary({ running_work: 0, agent_presence: 1 }) } },
+    });
+    const { container } = await openPage("/portfolio");
+    const stats = within(await screen.findByRole("region", { name: "Portfolio summary" }));
+    expect(stats.getByText("3 live agents · 1 active runs")).toBeInTheDocument();
+    expect(stats.getByText("1 blocked · 1 asks · 1 reviews · 15 tasks")).toBeInTheDocument();
+    expect(stats.getByText("1 human escalations · 1 approvals")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing waiting for you in this project.")).not.toBeInTheDocument();
+    expect((await axe(container)).violations).toEqual([]);
   });
 
   it("searches project and task labels and clears filters when changing scale", async () => {
@@ -271,7 +314,7 @@ describe("observatory navigation and evidence", () => {
     harness.auth.setProjectId.mockClear();
     await openPage("/workspace?project=private&task=secret");
     expect(harness.auth.setProjectId).not.toHaveBeenCalled();
-    expect(inspector().getByRole("heading", { name: "A little perspective." })).toBeInTheDocument();
+    expect(inspector().getByRole("heading", { name: "Project unavailable" })).toBeInTheDocument();
     expect(harness.sceneProps?.activeProjectId).toBeNull();
   });
 
@@ -463,7 +506,7 @@ describe("supervisory actions", () => {
   it("keeps attention within reach, selects the related task, and acknowledges explicitly", async () => {
     const acknowledge = vi.spyOn(api, "attentionAction").mockResolvedValue({ ...attention, status: "acknowledged" });
     const user = userEvent.setup();
-    await openPage();
+    await openPage("/workspace");
     expect(screen.getAllByRole("button", { name: /Review authentication evidence/ })).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: /Review authentication evidence/ }));
     expect(inspector().getByRole("heading", { name: task.title })).toBeInTheDocument();
