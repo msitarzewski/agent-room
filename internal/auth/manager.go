@@ -362,6 +362,19 @@ func (m *Manager) ListProjectParticipants(ctx context.Context, projectID string)
 	return participants, rows.Err()
 }
 
+func insertAuditRecord(ctx context.Context, tx pgx.Tx, projectID, actorID, action, resourceType, resourceID string, details any, now time.Time) error {
+	raw, _ := json.Marshal(details)
+	auditID, err := randomToken(16)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO audit_records(
+		id,project_id,actor_id,action,resource_type,resource_id,outcome,details,occurred_at
+	) VALUES($1,$2,$3,$4,$5,$6,'accepted',$7,$8)`,
+		auditID, projectID, actorID, action, resourceType, resourceID, raw, now)
+	return err
+}
+
 func (m *Manager) EnsureProjectForService(ctx context.Context, identity ServiceIdentity, requestedID, name string) (CreatedProject, bool, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 200 || strings.ContainsFunc(name, unicode.IsControl) {
@@ -418,15 +431,9 @@ func (m *Manager) EnsureProjectForService(ctx context.Context, identity ServiceI
 			return CreatedProject{}, false, err
 		}
 	}
-	details, _ := json.Marshal(map[string]any{"name": project.Name, "fleet_access_enabled": project.FleetAccessEnabled, "service_token_id": identity.ID})
-	auditID, err := randomToken(16)
-	if err != nil {
-		return CreatedProject{}, false, err
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO audit_records(
-		id,project_id,actor_id,action,resource_type,resource_id,outcome,details,occurred_at
-	) VALUES($1,$2,$3,'project.create','project',$4,'accepted',$5,$6)`,
-		auditID, project.ID, identity.Actor.ID, project.ID, details, time.Now().UTC()); err != nil {
+	if err := insertAuditRecord(ctx, tx, project.ID, identity.Actor.ID, "project.create", "project", project.ID, map[string]any{
+		"name": project.Name, "fleet_access_enabled": project.FleetAccessEnabled, "service_token_id": identity.ID,
+	}, time.Now().UTC()); err != nil {
 		return CreatedProject{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -453,9 +460,6 @@ func (m *Manager) ResolveServiceToken(ctx context.Context, request *http.Request
 	}
 	if err != nil {
 		return ServiceIdentity{}, err
-	}
-	if identity.ProjectScope == "" {
-		identity.ProjectScope = ProjectScopeAllowlist
 	}
 	if projectID == "" {
 		if identity.ProjectScope != ProjectScopeAllExcept && len(identity.ProjectIDs) == 0 {
@@ -608,18 +612,10 @@ func createServiceToken(ctx context.Context, pool *pgxpool.Pool, scope, id, name
 		}
 	}
 	for _, projectID := range auditProjects {
-		details, _ := json.Marshal(map[string]any{
+		if err := insertAuditRecord(ctx, tx, projectID, "local-operator", "service_token.create", "service_token", id, map[string]any{
 			"name": name, "actor_id": actorID, "project_scope": scope,
 			"excluded_project_ids": excluded, "expires_at": expiry, "capabilities": capabilities,
-		})
-		auditID, err := randomToken(16)
-		if err != nil {
-			return CreatedServiceToken{}, err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO audit_records(
-			id,project_id,actor_id,action,resource_type,resource_id,outcome,details,occurred_at
-		) VALUES($1,$2,'local-operator','service_token.create','service_token',$3,'accepted',$4,$5)`,
-			auditID, projectID, id, details, now); err != nil {
+		}, now); err != nil {
 			return CreatedServiceToken{}, err
 		}
 	}
@@ -675,15 +671,9 @@ func RevokeServiceToken(ctx context.Context, pool *pgxpool.Pool, id string) (boo
 		}
 	}
 	for _, projectID := range auditProjects {
-		details, _ := json.Marshal(map[string]any{"revoked_at": now, "project_scope": scope})
-		auditID, err := randomToken(16)
-		if err != nil {
-			return false, err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO audit_records(
-			id,project_id,actor_id,action,resource_type,resource_id,outcome,details,occurred_at
-		) VALUES($1,$2,'local-operator','service_token.revoke','service_token',$3,'accepted',$4,$5)`,
-			auditID, projectID, id, details, now); err != nil {
+		if err := insertAuditRecord(ctx, tx, projectID, "local-operator", "service_token.revoke", "service_token", id, map[string]any{
+			"revoked_at": now, "project_scope": scope,
+		}, now); err != nil {
 			return false, err
 		}
 	}

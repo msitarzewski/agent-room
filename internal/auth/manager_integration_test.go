@@ -731,6 +731,22 @@ func TestManagerDatabaseSecurityBoundaries(t *testing.T) {
 		if _, err := manager.ResolveServiceToken(ctx, req, "auth-project"); !errors.Is(err, ErrUnauthenticated) {
 			t.Fatalf("revoked fleet token resolved: err=%v", err)
 		}
+
+		// Cancelled contexts propagate query errors cleanly across fleet/participant helpers.
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := manager.ProjectsForService(canceled, fleetIdentity); err == nil {
+			t.Fatal("expected error on cancelled ProjectsForService")
+		}
+		if _, err := manager.ServiceTokenAllowsProject(canceled, fleetIdentity, "auth-project"); err == nil {
+			t.Fatal("expected error on cancelled ServiceTokenAllowsProject")
+		}
+		if _, err := manager.ListProjectParticipants(canceled, "auth-project"); err == nil {
+			t.Fatal("expected error on cancelled ListProjectParticipants")
+		}
+		if _, _, err := manager.EnsureProjectForService(canceled, fleetIdentity, "cancelled-proj", "Cancelled"); err == nil {
+			t.Fatal("expected error on cancelled EnsureProjectForService")
+		}
 	})
 }
 
