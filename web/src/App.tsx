@@ -43,19 +43,23 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
   }
 }
 
-const views: Record<string, ReactNode> = {
-  "/": <AttentionPage />,
-  "/workspace": <WorkspacePage />,
-  "/workers": <WorkersPage />,
-  "/tasks": <TasksPage />,
-  "/approvals": <ApprovalsPage />,
-  "/timeline": <TimelinePage />,
-  "/evidence": <EvidencePage />,
-  "/chat": <ChatPage />,
-  "/budgets": <BudgetsPage />,
-  "/health": <HealthPage />,
-  "/sessions": <SessionsPage />,
-};
+function renderRoute(pathname: string, navigate: (to: string, replace?: boolean) => void): ReactNode {
+  switch (pathname) {
+    case "/": return <AttentionPage />;
+    case "/portfolio": return <WorkspacePage mode="portfolio" navigate={navigate} />;
+    case "/workspace": return <WorkspacePage mode="project" navigate={navigate} />;
+    case "/workers": return <WorkersPage />;
+    case "/tasks": return <TasksPage />;
+    case "/approvals": return <ApprovalsPage />;
+    case "/timeline": return <TimelinePage />;
+    case "/evidence": return <EvidencePage />;
+    case "/chat": return <ChatPage />;
+    case "/budgets": return <BudgetsPage />;
+    case "/health": return <HealthPage />;
+    case "/sessions": return <SessionsPage />;
+    default: return <Redirect to="/" navigate={navigate} />;
+  }
+}
 
 function usePathname() {
   const [pathname, setPathname] = useState(window.location.pathname);
@@ -93,7 +97,7 @@ function ProtectedRoutes({ pathname, navigate }: {
   return (
     <StreamProvider>
       <AppShell pathname={pathname} navigate={navigate}>
-        {views[pathname] ?? <Redirect to="/" navigate={navigate} />}
+        {renderRoute(pathname, navigate)}
       </AppShell>
     </StreamProvider>
   );

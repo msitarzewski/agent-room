@@ -293,7 +293,9 @@ test("keeps 99 project contexts calm, exposes the actual source blocker and rest
     const id = new URL(route.request().url()).searchParams.get("project_id");
     return route.fulfill({ json: { project_id: id, cursor: 42, generated_at: now, resources: { tasks: [], agents: [], runs: [], attention: [], evidence: [], artifacts: [], claims: [], approvals: [], requests: [] }, sources: [] } });
   });
-  await page.goto("/workspace");
+  await page.goto("/portfolio");
+  await expect(page.getByRole("heading", { name: "Portfolio dashboard" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Portfolio summary" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Quiet.*96 projects/ })).toBeVisible();
   const coordination = page.getByRole("region", { name: "Coordination 2" });
   await expect(coordination.getByText("Builder", { exact: true })).toBeVisible();
@@ -309,8 +311,10 @@ test("keeps 99 project contexts calm, exposes the actual source blocker and rest
   await page.getByRole("button", { name: "Next projects" }).click();
   await expect(page.getByText("Page 2 of 8")).toBeVisible();
   await directory.getByRole("button", { name: /Project 015/ }).click();
-  await expect(page).toHaveURL(/project=project_015/);
+  await expect(page).toHaveURL(/\/workspace\?project=project_015/);
+  await expect(page.getByRole("region", { name: "Coordination 0" })).toBeVisible();
   await page.getByRole("button", { name: "Portfolio", exact: true }).click();
+  await expect(page).toHaveURL(/\/portfolio$/);
   await expect(page.getByText("Page 2 of 8")).toBeVisible();
   await expect(directory.getByRole("listitem")).toHaveCount(12);
   await page.locator(".observatory-world").screenshot({ path: testInfo.outputPath("coordination-unfolded.png") });
@@ -426,8 +430,8 @@ test(`keeps necessary workspace information separate at ${viewport.width}px and 
 
 test("unfolds the observatory into task evidence and a real dependency", async ({ page }, testInfo) => {
   await boot(page);
-  await page.getByRole("link", { name: "Observatory" }).click();
-  await expect(page.getByRole("heading", { name: "Your observatory" })).toBeVisible();
+  await page.getByRole("link", { name: /Agent Room/ }).click();
+  await expect(page.getByRole("heading", { name: "Portfolio dashboard" })).toBeVisible();
   const directory = page.getByRole("region", { name: "Your project directory" });
   await directory.getByRole("button", { name: /Agent Room/ }).click();
   await expect(page.getByRole("heading", { name: "Work in this project" })).toBeVisible();
@@ -456,7 +460,7 @@ test("unfolds the observatory into task evidence and a real dependency", async (
 test("keeps observatory keyboard access, reduced motion, and empty state honest", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await boot(page, true);
-  await page.getByRole("link", { name: "Observatory" }).click();
+  await page.getByRole("link", { name: /Agent Room/ }).click();
   await expect(page.getByText("Reduced motion", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: /Agent Room.*0 tasks/ }).focus();
   await page.keyboard.press("Enter");
