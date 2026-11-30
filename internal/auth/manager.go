@@ -13,8 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/jackc/pgx/v5"
@@ -53,11 +56,74 @@ type Session struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+const (
+	ProjectScopeAllowlist = "allowlist"
+	ProjectScopeAllExcept = "all_except"
+)
+
+var (
+	projectIDPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	operatorCapabilities = []string{
+		"resource:read", "resource:write", "event:read", "event:ingest", "overview:read",
+		"task:transition", "attention:manage", "approval:request", "approval:decide",
+		"claim:review", "run:pause", "run:resume", "run:cancel", "run:message", "run:redirect",
+	}
+)
+
 type ServiceIdentity struct {
-	ID           string
-	Actor        app.Actor
-	ProjectIDs   []string
-	Capabilities []string
+	ID                 string
+	Actor              app.Actor
+	ProjectScope       string
+	ProjectIDs         []string
+	ExcludedProjectIDs []string
+	Capabilities       []string
+}
+
+type ProjectParticipant struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Username    string `json:"username,omitempty"`
+	DisplayName string `json:"display_name"`
+}
+
+type CreatedProject struct {
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	Version            int64     `json:"version"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	FleetAccessEnabled bool      `json:"fleet_access_enabled"`
+}
+
+func SlugifyProjectID(name string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "-._")
+}
+
+func ValidateProjectID(id string) error {
+	if id == "" || id == "." || id == ".." || !projectIDPattern.MatchString(id) {
+		return app.Invalid("project_id must match ^[a-z0-9][a-z0-9._-]{0,63}$")
+	}
+	return nil
+}
+
+func nonNilSlice(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }
 
 type Manager struct {
@@ -168,13 +234,13 @@ func (m *Manager) ActorForProject(ctx context.Context, user User, projectID stri
 }
 
 func (m *Manager) Projects(ctx context.Context, user User) ([]map[string]any, error) {
-	query := `SELECT p.id,p.name,p.version,p.updated_at,m.capabilities
+	query := `SELECT p.id,p.name,p.version,p.updated_at,p.fleet_access_enabled,m.capabilities
 		FROM projects p JOIN project_memberships m ON m.project_id=p.id
 		WHERE m.user_id=$1 ORDER BY p.name,p.id`
 	args := []any{user.ID}
 	for _, capability := range user.Capabilities {
 		if capability == "project:all" {
-			query = `SELECT id,name,version,updated_at,$1::text[] FROM projects ORDER BY name,id`
+			query = `SELECT id,name,version,updated_at,fleet_access_enabled,$1::text[] FROM projects ORDER BY name,id`
 			args = []any{user.Capabilities}
 			break
 		}
@@ -189,11 +255,15 @@ func (m *Manager) Projects(ctx context.Context, user User) ([]map[string]any, er
 		var id, name string
 		var version int64
 		var updatedAt time.Time
+		var fleetAccess bool
 		var capabilities []string
-		if err := rows.Scan(&id, &name, &version, &updatedAt, &capabilities); err != nil {
+		if err := rows.Scan(&id, &name, &version, &updatedAt, &fleetAccess, &capabilities); err != nil {
 			return nil, err
 		}
-		projects = append(projects, map[string]any{"id": id, "name": name, "version": version, "updated_at": updatedAt, "capabilities": capabilities})
+		projects = append(projects, map[string]any{
+			"id": id, "name": name, "version": version, "updated_at": updatedAt,
+			"fleet_access_enabled": fleetAccess, "capabilities": capabilities,
+		})
 	}
 	return projects, rows.Err()
 }
@@ -203,7 +273,7 @@ func (m *Manager) ProjectsByIDs(ctx context.Context, ids []string) ([]map[string
 	if len(ids) == 0 {
 		return projects, nil
 	}
-	rows, err := m.pool.Query(ctx, `SELECT id,name,version,updated_at FROM projects WHERE id = ANY($1::text[]) ORDER BY name,id`, ids)
+	rows, err := m.pool.Query(ctx, `SELECT id,name,version,updated_at,fleet_access_enabled FROM projects WHERE id = ANY($1::text[]) ORDER BY name,id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -212,12 +282,167 @@ func (m *Manager) ProjectsByIDs(ctx context.Context, ids []string) ([]map[string
 		var id, name string
 		var version int64
 		var updatedAt time.Time
-		if err := rows.Scan(&id, &name, &version, &updatedAt); err != nil {
+		var fleetAccess bool
+		if err := rows.Scan(&id, &name, &version, &updatedAt, &fleetAccess); err != nil {
 			return nil, err
 		}
-		projects = append(projects, map[string]any{"id": id, "name": name, "version": version, "updated_at": updatedAt})
+		projects = append(projects, map[string]any{
+			"id": id, "name": name, "version": version, "updated_at": updatedAt,
+			"fleet_access_enabled": fleetAccess,
+		})
 	}
 	return projects, rows.Err()
+}
+
+func (m *Manager) ProjectsForService(ctx context.Context, identity ServiceIdentity) ([]map[string]any, error) {
+	if identity.ProjectScope != ProjectScopeAllExcept {
+		return m.ProjectsByIDs(ctx, identity.ProjectIDs)
+	}
+	rows, err := m.pool.Query(ctx, `SELECT id,name,version,updated_at,fleet_access_enabled
+		FROM projects
+		WHERE fleet_access_enabled=true AND NOT (id = ANY($1::text[]))
+		ORDER BY name,id`, nonNilSlice(identity.ExcludedProjectIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	projects := make([]map[string]any, 0)
+	for rows.Next() {
+		var id, name string
+		var version int64
+		var updatedAt time.Time
+		var fleetAccess bool
+		if err := rows.Scan(&id, &name, &version, &updatedAt, &fleetAccess); err != nil {
+			return nil, err
+		}
+		projects = append(projects, map[string]any{
+			"id": id, "name": name, "version": version, "updated_at": updatedAt,
+			"fleet_access_enabled": fleetAccess,
+		})
+	}
+	return projects, rows.Err()
+}
+
+func (m *Manager) ServiceTokenAllowsProject(ctx context.Context, identity ServiceIdentity, projectID string) (bool, error) {
+	if projectID == "" {
+		return false, nil
+	}
+	if identity.ProjectScope == ProjectScopeAllExcept {
+		if slices.Contains(identity.ExcludedProjectIDs, projectID) {
+			return false, nil
+		}
+		var enabled bool
+		err := m.pool.QueryRow(ctx, `SELECT fleet_access_enabled FROM projects WHERE id=$1`, projectID).Scan(&enabled)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return enabled, nil
+	}
+	return slices.Contains(identity.ProjectIDs, projectID), nil
+}
+
+func (m *Manager) ListProjectParticipants(ctx context.Context, projectID string) ([]ProjectParticipant, error) {
+	rows, err := m.pool.Query(ctx, `SELECT u.id,u.username,u.display_name
+		FROM user_accounts u
+		WHERE u.disabled=false
+		  AND (
+			'project:all' = ANY(u.capabilities)
+			OR EXISTS (
+				SELECT 1 FROM project_memberships pm
+				WHERE pm.project_id=$1 AND pm.user_id=u.id
+			)
+		  )
+		ORDER BY u.display_name,u.id`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	participants := make([]ProjectParticipant, 0)
+	for rows.Next() {
+		var item ProjectParticipant
+		item.Type = "human"
+		if err := rows.Scan(&item.ID, &item.Username, &item.DisplayName); err != nil {
+			return nil, err
+		}
+		participants = append(participants, item)
+	}
+	return participants, rows.Err()
+}
+
+func (m *Manager) EnsureProjectForService(ctx context.Context, identity ServiceIdentity, requestedID, name string) (CreatedProject, bool, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 200 || strings.ContainsFunc(name, unicode.IsControl) {
+		return CreatedProject{}, false, app.Invalid("project name must be 1 to 200 printable characters")
+	}
+	id := strings.TrimSpace(requestedID)
+	if id == "" {
+		id = SlugifyProjectID(name)
+	}
+	if err := ValidateProjectID(id); err != nil {
+		return CreatedProject{}, false, err
+	}
+	tx, err := m.pool.Begin(ctx)
+	if err != nil {
+		return CreatedProject{}, false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var project CreatedProject
+	err = tx.QueryRow(ctx, `INSERT INTO projects(id,name,fleet_access_enabled)
+		VALUES($1,$2,true) ON CONFLICT(id) DO NOTHING
+		RETURNING id,name,version,updated_at,fleet_access_enabled`, id, name).
+		Scan(&project.ID, &project.Name, &project.Version, &project.UpdatedAt, &project.FleetAccessEnabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := tx.QueryRow(ctx, `SELECT id,name,version,updated_at,fleet_access_enabled FROM projects WHERE id=$1`, id).
+			Scan(&project.ID, &project.Name, &project.Version, &project.UpdatedAt, &project.FleetAccessEnabled); err != nil {
+			return CreatedProject{}, false, err
+		}
+		if identity.ProjectScope == ProjectScopeAllExcept {
+			if !project.FleetAccessEnabled || slices.Contains(identity.ExcludedProjectIDs, project.ID) {
+				return CreatedProject{}, false, app.ErrDenied
+			}
+		} else if !slices.Contains(identity.ProjectIDs, project.ID) {
+			return CreatedProject{}, false, app.ErrDenied
+		}
+		return project, false, tx.Commit(ctx)
+	}
+	if err != nil {
+		return CreatedProject{}, false, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO project_memberships(project_id,user_id,capabilities)
+		SELECT $1, pm.user_id, $2::text[]
+		FROM project_memberships pm
+		JOIN user_accounts u ON u.id = pm.user_id
+		WHERE u.disabled = false AND 'resource:write' = ANY(pm.capabilities)
+		GROUP BY pm.user_id
+		ON CONFLICT(project_id,user_id) DO NOTHING`, project.ID, operatorCapabilities); err != nil {
+		return CreatedProject{}, false, err
+	}
+	if identity.ProjectScope != ProjectScopeAllExcept && identity.ID != "" {
+		if _, err := tx.Exec(ctx, `UPDATE service_tokens
+			SET project_ids = array_append(project_ids, $1)
+			WHERE id = $2 AND NOT ($1 = ANY(project_ids))`, project.ID, identity.ID); err != nil {
+			return CreatedProject{}, false, err
+		}
+	}
+	details, _ := json.Marshal(map[string]any{"name": project.Name, "fleet_access_enabled": project.FleetAccessEnabled, "service_token_id": identity.ID})
+	auditID, err := randomToken(16)
+	if err != nil {
+		return CreatedProject{}, false, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO audit_records(
+		id,project_id,actor_id,action,resource_type,resource_id,outcome,details,occurred_at
+	) VALUES($1,$2,$3,'project.create','project',$4,'accepted',$5,$6)`,
+		auditID, project.ID, identity.Actor.ID, project.ID, details, time.Now().UTC()); err != nil {
+		return CreatedProject{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CreatedProject{}, false, err
+	}
+	return project, true, nil
 }
 
 func (m *Manager) ResolveServiceToken(ctx context.Context, request *http.Request, projectID string) (ServiceIdentity, error) {
@@ -227,25 +452,29 @@ func (m *Manager) ResolveServiceToken(ctx context.Context, request *http.Request
 	}
 	tokenHash := sha256.Sum256([]byte(token))
 	var identity ServiceIdentity
-	row, err := m.queries.GetServiceToken(ctx, tokenHash[:])
+	err := m.pool.QueryRow(ctx, `SELECT id, actor_id, project_ids, capabilities, project_scope, excluded_project_ids
+		FROM service_tokens
+		WHERE token_hash = $1
+		  AND revoked_at IS NULL
+		  AND (expires_at IS NULL OR expires_at > now())`, tokenHash[:]).
+		Scan(&identity.ID, &identity.Actor.ID, &identity.ProjectIDs, &identity.Capabilities, &identity.ProjectScope, &identity.ExcludedProjectIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ServiceIdentity{}, ErrUnauthenticated
 	}
 	if err != nil {
 		return ServiceIdentity{}, err
 	}
-	identity.ID, identity.Actor.ID, identity.ProjectIDs, identity.Capabilities = row.ID, row.ActorID, row.ProjectIds, row.Capabilities
+	if identity.ProjectScope == "" {
+		identity.ProjectScope = ProjectScopeAllowlist
+	}
 	if projectID == "" {
-		if len(identity.ProjectIDs) == 0 {
+		if identity.ProjectScope != ProjectScopeAllExcept && len(identity.ProjectIDs) == 0 {
 			return ServiceIdentity{}, app.ErrDenied
 		}
 	} else {
-		allowed := false
-		for _, candidate := range identity.ProjectIDs {
-			if candidate == projectID {
-				allowed = true
-				break
-			}
+		allowed, err := m.ServiceTokenAllowsProject(ctx, identity, projectID)
+		if err != nil {
+			return ServiceIdentity{}, err
 		}
 		if !allowed {
 			return ServiceIdentity{}, app.ErrDenied
@@ -270,14 +499,16 @@ type CreatedServiceToken struct {
 }
 
 type ServiceTokenMetadata struct {
-	ID           string     `json:"id"`
-	Name         string     `json:"name"`
-	ActorID      string     `json:"actor_id"`
-	ProjectIDs   []string   `json:"project_ids"`
-	Capabilities []string   `json:"capabilities"`
-	ExpiresAt    *time.Time `json:"expires_at"`
-	RevokedAt    *time.Time `json:"revoked_at"`
-	CreatedAt    time.Time  `json:"created_at"`
+	ID                 string     `json:"id"`
+	Name               string     `json:"name"`
+	ActorID            string     `json:"actor_id"`
+	ProjectScope       string     `json:"project_scope"`
+	ProjectIDs         []string   `json:"project_ids"`
+	ExcludedProjectIDs []string   `json:"excluded_project_ids"`
+	Capabilities       []string   `json:"capabilities"`
+	ExpiresAt          *time.Time `json:"expires_at"`
+	RevokedAt          *time.Time `json:"revoked_at"`
+	CreatedAt          time.Time  `json:"created_at"`
 }
 
 type ServiceTokenExpirySummary struct {
@@ -368,8 +599,79 @@ func CreateServiceTokenWithMetadata(ctx context.Context, pool *pgxpool.Pool, id,
 	return CreatedServiceToken{ID: id, Token: token, ExpiresAt: expiry}, nil
 }
 
+func CreateFleetServiceTokenWithMetadata(ctx context.Context, pool *pgxpool.Pool, id, name, actorID string, excludedProjectIDs, capabilities []string, expiresAt *time.Time) (CreatedServiceToken, error) {
+	if id == "" || name == "" || actorID == "" || len(capabilities) == 0 {
+		return CreatedServiceToken{}, errors.New("service token id, name, actor, and capabilities are required")
+	}
+	now := time.Now().UTC()
+	expiry := now.Add(30 * 24 * time.Hour)
+	if expiresAt != nil {
+		expiry = expiresAt.UTC()
+	}
+	if !expiry.After(now) || expiry.After(now.Add(90*24*time.Hour)) {
+		return CreatedServiceToken{}, errors.New("service token expiry must be in the future and at most 90 days")
+	}
+	excluded := nonNilSlice(excludedProjectIDs)
+	seen := make(map[string]struct{}, len(excluded))
+	for _, projectID := range excluded {
+		if projectID == "" || projectID == "*" {
+			return CreatedServiceToken{}, errors.New("excluded project IDs must be concrete existing project IDs")
+		}
+		if _, dup := seen[projectID]; dup {
+			return CreatedServiceToken{}, errors.New("duplicate excluded project ID")
+		}
+		seen[projectID] = struct{}{}
+	}
+	if len(excluded) > 0 {
+		var projectCount int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM projects WHERE id=ANY($1::text[])`, excluded).Scan(&projectCount); err != nil {
+			return CreatedServiceToken{}, err
+		}
+		if projectCount != len(excluded) {
+			return CreatedServiceToken{}, errors.New("every excluded project must exist")
+		}
+	}
+	token, err := randomToken(32)
+	if err != nil {
+		return CreatedServiceToken{}, err
+	}
+	hash := sha256.Sum256([]byte(token))
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return CreatedServiceToken{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `INSERT INTO service_tokens(token_hash,id,name,actor_id,project_ids,capabilities,expires_at,project_scope,excluded_project_ids)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		hash[:], id, name, actorID, []string{}, capabilities, expiry, ProjectScopeAllExcept, excluded)
+	if err != nil {
+		return CreatedServiceToken{}, err
+	}
+	var auditProjectID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM projects ORDER BY created_at, id LIMIT 1`).Scan(&auditProjectID); err == nil {
+		details, _ := json.Marshal(map[string]any{
+			"name": name, "actor_id": actorID, "project_scope": ProjectScopeAllExcept,
+			"excluded_project_ids": excluded, "expires_at": expiry, "capabilities": capabilities,
+		})
+		auditID, err := randomToken(16)
+		if err != nil {
+			return CreatedServiceToken{}, err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO audit_records(
+			id,project_id,actor_id,action,resource_type,resource_id,outcome,details,occurred_at
+		) VALUES($1,$2,'local-operator','service_token.create','service_token',$3,'accepted',$4,$5)`,
+			auditID, auditProjectID, id, details, now); err != nil {
+			return CreatedServiceToken{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CreatedServiceToken{}, err
+	}
+	return CreatedServiceToken{ID: id, Token: token, ExpiresAt: expiry}, nil
+}
+
 func ListServiceTokens(ctx context.Context, pool *pgxpool.Pool) ([]ServiceTokenMetadata, error) {
-	rows, err := pool.Query(ctx, `SELECT id,name,actor_id,project_ids,capabilities,expires_at,revoked_at,created_at
+	rows, err := pool.Query(ctx, `SELECT id,name,actor_id,project_scope,project_ids,excluded_project_ids,capabilities,expires_at,revoked_at,created_at
 		FROM service_tokens ORDER BY created_at DESC,id`)
 	if err != nil {
 		return nil, err
@@ -378,7 +680,7 @@ func ListServiceTokens(ctx context.Context, pool *pgxpool.Pool) ([]ServiceTokenM
 	items := make([]ServiceTokenMetadata, 0)
 	for rows.Next() {
 		var item ServiceTokenMetadata
-		if err := rows.Scan(&item.ID, &item.Name, &item.ActorID, &item.ProjectIDs, &item.Capabilities,
+		if err := rows.Scan(&item.ID, &item.Name, &item.ActorID, &item.ProjectScope, &item.ProjectIDs, &item.ExcludedProjectIDs, &item.Capabilities,
 			&item.ExpiresAt, &item.RevokedAt, &item.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -394,8 +696,9 @@ func RevokeServiceToken(ctx context.Context, pool *pgxpool.Pool, id string) (boo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var projectIDs []string
+	var scope string
 	var revokedAt *time.Time
-	if err := tx.QueryRow(ctx, `SELECT project_ids,revoked_at FROM service_tokens WHERE id=$1 FOR UPDATE`, id).Scan(&projectIDs, &revokedAt); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT project_ids,project_scope,revoked_at FROM service_tokens WHERE id=$1 FOR UPDATE`, id).Scan(&projectIDs, &scope, &revokedAt); err != nil {
 		return false, err
 	}
 	if revokedAt != nil {
@@ -405,8 +708,15 @@ func RevokeServiceToken(ctx context.Context, pool *pgxpool.Pool, id string) (boo
 	if _, err := tx.Exec(ctx, `UPDATE service_tokens SET revoked_at=$1 WHERE id=$2`, now, id); err != nil {
 		return false, err
 	}
-	for _, projectID := range projectIDs {
-		details, _ := json.Marshal(map[string]any{"revoked_at": now})
+	auditProjects := projectIDs
+	if scope == ProjectScopeAllExcept && len(auditProjects) == 0 {
+		var firstProject string
+		if err := tx.QueryRow(ctx, `SELECT id FROM projects ORDER BY created_at, id LIMIT 1`).Scan(&firstProject); err == nil {
+			auditProjects = []string{firstProject}
+		}
+	}
+	for _, projectID := range auditProjects {
+		details, _ := json.Marshal(map[string]any{"revoked_at": now, "project_scope": scope})
 		auditID, err := randomToken(16)
 		if err != nil {
 			return false, err

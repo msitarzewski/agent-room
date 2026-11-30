@@ -9,6 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/msitarzewski/agent-room/internal/app"
+	"github.com/msitarzewski/agent-room/internal/auth"
 	"github.com/msitarzewski/agent-room/internal/domain"
 )
 
@@ -127,6 +128,17 @@ type mcpProjectInput struct {
 	ProjectID string `json:"project_id,omitempty" jsonschema:"optional authorized project ID (defaults to the URL project_id when present)"`
 }
 
+type mcpProjectCreateInput struct {
+	ProjectID string `json:"project_id,omitempty" jsonschema:"optional project slug matching ^[a-z0-9][a-z0-9._-]{0,63}$ (derived from name when omitted)"`
+	Name      string `json:"name" jsonschema:"human-readable project name (1 to 200 printable characters)"`
+}
+
+type mcpProjectCreateOutput struct {
+	Project      auth.CreatedProject       `json:"project"`
+	Created      bool                      `json:"created"`
+	Participants []auth.ProjectParticipant `json:"participants"`
+}
+
 type mcpBriefInput struct {
 	ProjectID   string `json:"project_id,omitempty" jsonschema:"optional authorized project ID (defaults to the URL project_id when present)"`
 	AfterCursor int64  `json:"after_cursor,omitempty" jsonschema:"optional non-negative event cursor to read changes after"`
@@ -156,7 +168,7 @@ func (s *Server) mcpHandler() http.Handler {
 		defaultProjectID := request.URL.Query().Get("project_id")
 		actor := currentActor(request)
 		identity := currentServiceIdentity(request)
-		if actor.ID == "" || (defaultProjectID == "" && len(identity.ProjectIDs) == 0) {
+		if actor.ID == "" || (defaultProjectID == "" && identity.ProjectScope != auth.ProjectScopeAllExcept && len(identity.ProjectIDs) == 0) {
 			return nil
 		}
 		allowedProjects := make(map[string]struct{}, len(identity.ProjectIDs)+1)
@@ -166,13 +178,23 @@ func (s *Server) mcpHandler() http.Handler {
 		if len(allowedProjects) == 0 && defaultProjectID != "" {
 			allowedProjects[defaultProjectID] = struct{}{}
 		}
-		resolveProject := func(requested string) (string, error) {
+		resolveProject := func(ctx context.Context, requested string) (string, error) {
 			target := strings.TrimSpace(requested)
 			if target == "" {
 				target = defaultProjectID
 			}
 			if target == "" {
 				return "", app.Invalid("project_id is required")
+			}
+			if s.auth != nil && identity.ProjectScope == auth.ProjectScopeAllExcept {
+				allowed, err := s.auth.ServiceTokenAllowsProject(ctx, identity, target)
+				if err != nil {
+					return "", err
+				}
+				if !allowed {
+					return "", app.ErrDenied
+				}
+				return target, nil
 			}
 			if _, ok := allowedProjects[target]; !ok {
 				return "", app.ErrDenied
@@ -193,7 +215,7 @@ func (s *Server) mcpHandler() http.Handler {
 					}
 					return nil, mcpListOutput{Items: items}, nil
 				}
-				projects, err := s.auth.ProjectsByIDs(ctx, projectIDs)
+				projects, err := s.auth.ProjectsForService(ctx, identity)
 				if err != nil {
 					return nil, mcpListOutput{}, err
 				}
@@ -203,12 +225,72 @@ func (s *Server) mcpHandler() http.Handler {
 				}
 				return nil, mcpListOutput{Items: items}, nil
 			})
+		mcp.AddTool(server, &mcp.Tool{Name: "create_project", Description: "Create (or idempotently retrieve) a project in Agent Room so agents can onboard a new repository without manual database setup. Requires the project:create capability."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpProjectCreateInput) (*mcp.CallToolResult, mcpProjectCreateOutput, error) {
+				if !actor.Can("project:create") {
+					return nil, mcpProjectCreateOutput{}, app.ErrDenied
+				}
+				if s.auth == nil {
+					return nil, mcpProjectCreateOutput{}, app.ErrDenied
+				}
+				project, created, err := s.auth.EnsureProjectForService(ctx, identity, input.ProjectID, input.Name)
+				if err != nil {
+					return nil, mcpProjectCreateOutput{}, err
+				}
+				if created && identity.ProjectScope != auth.ProjectScopeAllExcept {
+					allowedProjects[project.ID] = struct{}{}
+				}
+				participants, err := s.auth.ListProjectParticipants(ctx, project.ID)
+				if err != nil {
+					return nil, mcpProjectCreateOutput{}, err
+				}
+				return nil, mcpProjectCreateOutput{Project: project, Created: created, Participants: participants}, nil
+			})
+		mcp.AddTool(server, &mcp.Tool{Name: "list_participants", Description: "List human members and recorded agents in the authorized project so coordination requests can address named participant IDs."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpProjectInput) (*mcp.CallToolResult, mcpListOutput, error) {
+				if !actor.Can("agent:read") && !actor.Can("coordination:read") && !actor.Can("resource:read") {
+					return nil, mcpListOutput{}, app.ErrDenied
+				}
+				projectID, err := resolveProject(ctx, input.ProjectID)
+				if err != nil {
+					return nil, mcpListOutput{}, err
+				}
+				items := make([]any, 0)
+				if s.auth != nil {
+					humans, err := s.auth.ListProjectParticipants(ctx, projectID)
+					if err != nil {
+						return nil, mcpListOutput{}, err
+					}
+					for _, human := range humans {
+						items = append(items, human)
+					}
+				}
+				if actor.Can("agent:read") || actor.Can("resource:read") {
+					page, err := s.service.List(ctx, actor, projectID, domain.ResourceAgent, "", 200)
+					if err != nil {
+						return nil, mcpListOutput{}, err
+					}
+					for _, raw := range page.Items {
+						var agent domain.Agent
+						if json.Unmarshal(raw, &agent) == nil && agent.ID != "" {
+							items = append(items, map[string]any{
+								"id":           agent.ID,
+								"type":         "agent",
+								"display_name": agent.DisplayName,
+								"kind":         agent.Kind,
+								"status":       agent.Status,
+							})
+						}
+					}
+				}
+				return nil, mcpListOutput{Items: items}, nil
+			})
 		mcp.AddTool(server, &mcp.Tool{Name: "list_tasks", Description: "List normalized tasks in the authorized Agent Room project."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpListInput) (*mcp.CallToolResult, mcpListOutput, error) {
 				if !actor.Can("task:read") && !actor.Can("resource:read") {
 					return nil, mcpListOutput{}, app.ErrDenied
 				}
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpListOutput{}, err
 				}
@@ -221,7 +303,7 @@ func (s *Server) mcpHandler() http.Handler {
 				if !actor.Can("attention:read") && !actor.Can("resource:read") {
 					return nil, mcpListOutput{}, app.ErrDenied
 				}
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpListOutput{}, err
 				}
@@ -246,7 +328,7 @@ func (s *Server) mcpHandler() http.Handler {
 					if !actor.Can(definition.capability) && !actor.Can("resource:read") {
 						return nil, mcpListOutput{}, app.ErrDenied
 					}
-					projectID, err := resolveProject(input.ProjectID)
+					projectID, err := resolveProject(ctx, input.ProjectID)
 					if err != nil {
 						return nil, mcpListOutput{}, err
 					}
@@ -260,7 +342,7 @@ func (s *Server) mcpHandler() http.Handler {
 				if !actor.Can("task:write") && !actor.Can("resource:write") {
 					return nil, mcpMutationOutput{}, app.ErrDenied
 				}
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMutationOutput{}, err
 				}
@@ -311,7 +393,7 @@ func (s *Server) mcpHandler() http.Handler {
 			})
 		mcp.AddTool(server, &mcp.Tool{Name: "send_chat_message", Description: "Send a coordination message; chat is not an implicit command bus."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpChatInput) (*mcp.CallToolResult, mcpMutationOutput, error) {
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMutationOutput{}, err
 				}
@@ -322,7 +404,7 @@ func (s *Server) mcpHandler() http.Handler {
 			})
 		mcp.AddTool(server, &mcp.Tool{Name: "transition_task", Description: "Request an allowed, version-checked task transition."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpTaskTransitionInput) (*mcp.CallToolResult, mcpMutationOutput, error) {
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMutationOutput{}, err
 				}
@@ -335,7 +417,7 @@ func (s *Server) mcpHandler() http.Handler {
 				if !actor.Can("attention:write") && !actor.Can("resource:write") {
 					return nil, mcpMutationOutput{}, app.ErrDenied
 				}
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMutationOutput{}, err
 				}
@@ -353,7 +435,7 @@ func (s *Server) mcpHandler() http.Handler {
 				if !actor.Can("approval:request") {
 					return nil, mcpMutationOutput{}, app.ErrDenied
 				}
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMutationOutput{}, err
 				}
@@ -379,7 +461,7 @@ func (s *Server) mcpHandler() http.Handler {
 				if !actor.Can("evidence:write") && !actor.Can("resource:write") {
 					return nil, mcpMutationOutput{}, app.ErrDenied
 				}
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMutationOutput{}, err
 				}
@@ -397,7 +479,7 @@ func (s *Server) mcpHandler() http.Handler {
 				if !actor.Can("task:claim") {
 					return nil, mcpMutationOutput{}, app.ErrDenied
 				}
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMutationOutput{}, err
 				}
@@ -410,7 +492,7 @@ func (s *Server) mcpHandler() http.Handler {
 				if !actor.Can("task:review") {
 					return nil, mcpMutationOutput{}, app.ErrDenied
 				}
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMutationOutput{}, err
 				}
@@ -420,7 +502,7 @@ func (s *Server) mcpHandler() http.Handler {
 			})
 		mcp.AddTool(server, &mcp.Tool{Name: "list_coordination_requests", Description: "Read explicit requests owned by or addressed to this participant; full project readers see all."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpListInput) (*mcp.CallToolResult, mcpListOutput, error) {
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpListOutput{}, err
 				}
@@ -428,9 +510,9 @@ func (s *Server) mcpHandler() http.Handler {
 				output, err := mcpListPage(page, err)
 				return nil, output, err
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "create_coordination_request", Description: "Ask a named participant for help, context, handoff or review. Does not execute work or transfer task ownership."},
+		mcp.AddTool(server, &mcp.Tool{Name: "create_coordination_request", Description: "Ask a named participant for help, context, handoff or review. Use list_participants to discover human and agent participant IDs. Does not execute work or transfer task ownership."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpCoordinationCreateInput) (*mcp.CallToolResult, mcpMutationOutput, error) {
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMutationOutput{}, err
 				}
@@ -440,7 +522,7 @@ func (s *Server) mcpHandler() http.Handler {
 			})
 		mcp.AddTool(server, &mcp.Tool{Name: "act_coordination_request", Description: "Named recipient responds; requester resolves or cancels. Requires current version and idempotency key; human recipients require human participation."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpCoordinationActionInput) (*mcp.CallToolResult, mcpMutationOutput, error) {
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMutationOutput{}, err
 				}
@@ -450,7 +532,7 @@ func (s *Server) mcpHandler() http.Handler {
 			})
 		mcp.AddTool(server, &mcp.Tool{Name: "get_project_overview", Description: "Get resource counts, coordination summary, source freshness, and event cursor for the authorized project."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpProjectInput) (*mcp.CallToolResult, mcpMapOutput, error) {
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMapOutput{}, err
 				}
@@ -465,7 +547,7 @@ func (s *Server) mcpHandler() http.Handler {
 				if input.AfterCursor < 0 {
 					return nil, mcpMapOutput{}, app.Invalid("after_cursor must be non-negative")
 				}
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpMapOutput{}, err
 				}
@@ -480,7 +562,7 @@ func (s *Server) mcpHandler() http.Handler {
 				if input.Cursor < 0 {
 					return nil, mcpTimelineOutput{}, app.Invalid("cursor must be non-negative")
 				}
-				projectID, err := resolveProject(input.ProjectID)
+				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
 					return nil, mcpTimelineOutput{}, err
 				}

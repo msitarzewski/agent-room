@@ -971,6 +971,84 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 		if body := readBody(crossFromURLResp); !strings.Contains(body, `"isError":true`) {
 			t.Fatalf("expected denial when overriding URL project_id with unauthorized project, got %s", body)
 		}
+		// Token without project:create cannot create a project.
+		noCreateResp := mcpCall(t, mcpURL, headers, 608, "create_project", `{"name":"Blocked Project"}`)
+		if noCreateResp.StatusCode != http.StatusOK || !strings.Contains(readBody(noCreateResp), `"isError":true`) {
+			t.Fatalf("expected create_project denial without project:create")
+		}
+		// Token without agent:read/coordination:read/resource:read cannot list_participants.
+		noPartResp := mcpCall(t, mcpURL, headers, 609, "list_participants", `{"project_id":"`+projectA+`"}`)
+		if noPartResp.StatusCode != http.StatusOK || !strings.Contains(readBody(noPartResp), `"isError":true`) {
+			t.Fatalf("expected list_participants denial without read capability")
+		}
+	})
+
+	t.Run("fleet MCP token creates new project, discovers human participant, and honors per-repo disable", func(t *testing.T) {
+		fleetCreated, err := auth.CreateFleetServiceTokenWithMetadata(
+			ctx, repository.Pool(), "httpapi-fleet-mcp", "Fleet MCP agent", "agent:fleet-mcp",
+			nil,
+			[]string{"project:create", "agent:read", "task:read", "task:write", "coordination:read", "coordination:create", "overview:read"},
+			nil,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers := map[string]string{"Authorization": "Bearer " + fleetCreated.Token}
+		mcpURL := adapter.URL + "/api/v1/mcp"
+
+		// Create a brand-new project directly from MCP without manual DB setup or token rotation.
+		badProjResp := readBody(mcpCall(t, mcpURL, headers, 700, "create_project", `{"name":""}`))
+		if !strings.Contains(badProjResp, `"isError":true`) {
+			t.Fatalf("expected error on empty project name, got %s", badProjResp)
+		}
+		badPartResp := readBody(mcpCall(t, mcpURL, headers, 707, "list_participants", `{}`))
+		if !strings.Contains(badPartResp, `"isError":true`) {
+			t.Fatalf("expected error on missing project_id in list_participants, got %s", badPartResp)
+		}
+		createProjResp := mcpCall(t, mcpURL, headers, 701, "create_project", `{"name":"Agent Choice Repo"}`)
+		createProjBody := readBody(createProjResp)
+		if createProjResp.StatusCode != http.StatusOK || strings.Contains(createProjBody, `"isError":true`) ||
+			!strings.Contains(createProjBody, `"agent-choice-repo"`) || !strings.Contains(createProjBody, `"created":true`) {
+			t.Fatalf("create_project status=%d body=%s", createProjResp.StatusCode, createProjBody)
+		}
+
+		// list_projects dynamically includes the newly created project.
+		listProjResp := mcpCall(t, mcpURL, headers, 702, "list_projects", `{}`)
+		listProjBody := readBody(listProjResp)
+		if listProjResp.StatusCode != http.StatusOK || !strings.Contains(listProjBody, `"agent-choice-repo"`) {
+			t.Fatalf("fleet list_projects status=%d body=%s", listProjResp.StatusCode, listProjBody)
+		}
+
+		// Record an agent and verify list_participants returns both the auto-granted human operator and the agent.
+		if _, err := service.Create(ctx, app.Actor{ID: "operator", Human: true, Capabilities: map[string]struct{}{"resource:write": {}}}, domain.ResourceAgent, "agent-choice-repo", "fleet-seed-agent", domain.Agent{Base: domain.Base{ID: "agent_codex"}, DisplayName: "Codex", Kind: "codex", Status: "active", Source: domain.Source{System: "codex"}}, "test"); err != nil {
+			t.Fatal(err)
+		}
+		partResp := mcpCall(t, mcpURL, headers, 703, "list_participants", `{"project_id":"agent-choice-repo"}`)
+		partBody := readBody(partResp)
+		if partResp.StatusCode != http.StatusOK || strings.Contains(partBody, `"isError":true`) ||
+			!strings.Contains(partBody, `"type":"human"`) || !strings.Contains(partBody, `"agent_codex"`) {
+			t.Fatalf("list_participants status=%d body=%s", partResp.StatusCode, partBody)
+		}
+
+		// Immediately create a task in the brand-new project with zero token rotation.
+		taskResp := mcpCall(t, mcpURL, headers, 704, "create_task", `{"project_id":"agent-choice-repo","title":"First defect","priority":"high","status":"ready","idempotency_key":"fleet-task-1"}`)
+		taskBody := readBody(taskResp)
+		if taskResp.StatusCode != http.StatusOK || strings.Contains(taskBody, `"isError":true`) || !strings.Contains(taskBody, `"First defect"`) {
+			t.Fatalf("fleet create_task status=%d body=%s", taskResp.StatusCode, taskBody)
+		}
+
+		// Disabling fleet access on the project immediately removes it from list_projects and blocks access.
+		if err := repository.SetProjectFleetAccess(ctx, "agent-choice-repo", false); err != nil {
+			t.Fatal(err)
+		}
+		afterDisableList := readBody(mcpCall(t, mcpURL, headers, 705, "list_projects", `{}`))
+		if strings.Contains(afterDisableList, `"agent-choice-repo"`) {
+			t.Fatalf("disabled project still visible in fleet list_projects: %s", afterDisableList)
+		}
+		afterDisableTask := readBody(mcpCall(t, mcpURL, headers, 706, "list_tasks", `{"project_id":"agent-choice-repo"}`))
+		if !strings.Contains(afterDisableTask, `"isError":true`) {
+			t.Fatalf("disabled project still accessible via fleet list_tasks: %s", afterDisableTask)
+		}
 	})
 
 	t.Run("least privilege Sentry project heartbeat is visible without tasks", func(t *testing.T) {
