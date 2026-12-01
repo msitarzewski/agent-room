@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { notifySessionExpired } from "../api/client";
 import type { StreamMessage, StreamStatus } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 
@@ -147,7 +148,14 @@ export function StreamProvider({ children }: { children: ReactNode }) {
       socket.addEventListener("close", (event) => {
         if (disposed || socketRef.current !== socket) return;
         setConnectedAt(null);
-        if (event.code === 4401 || event.code === 4403) {
+        if (event.code === 4401) {
+          setLastMessageAt(null);
+          setLastReceivedAt(null);
+          setStatus("disconnected");
+          notifySessionExpired();
+          return;
+        }
+        if (event.code === 4403) {
           setLastMessageAt(null);
           setLastReceivedAt(null);
           setStatus("error");

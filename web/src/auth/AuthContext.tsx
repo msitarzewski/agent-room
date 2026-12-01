@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api, ApiError } from "../api/client";
+import { api, ApiError, SESSION_EXPIRED_EVENT } from "../api/client";
 import type { Project, SessionEnvelope } from "../api/types";
 
 interface AuthContextValue {
@@ -81,6 +81,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    const onExpired = () => {
+      api.setCsrfToken(null);
+      setSession(null);
+      setProjects([]);
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, []);
 
   const login = useCallback(() => {
     const returnTo = safeLoginReturnTo(`${window.location.pathname}${window.location.search}${window.location.hash}`);

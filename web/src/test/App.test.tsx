@@ -902,4 +902,24 @@ describe("Agent Room application", () => {
     expect(await screen.findByRole("heading", { name: "Tasks & review" })).toBeInTheDocument();
     expect(screen.getByLabelText("Project")).toHaveValue("project_beta");
   });
+
+  it("returns to the sign-in threshold on 4401 stream expiry or 401 API response instead of showing Access denied", async () => {
+    await renderPath("/timeline");
+    await screen.findByText("task · task_1");
+    const socket = sockets().at(-1)!;
+    act(() => socket.emitClose(4401));
+    expect(await screen.findByRole("heading", { name: "The work continues. The room remembers." })).toBeInTheDocument();
+    expect(screen.queryByText("Access denied")).not.toBeInTheDocument();
+    expect(window.location.pathname).toBe("/timeline");
+    cleanup();
+
+    await renderPath("/");
+    await screen.findByRole("heading", { name: "What needs you now" });
+    vi.stubGlobal("fetch", vi.fn(() =>
+      Promise.resolve(Response.json({ title: "Unauthorized", status: 401 }, { status: 401 })),
+    ));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("heading", { name: "The work continues. The room remembers." })).toBeInTheDocument();
+    expect(screen.queryByText("Access denied")).not.toBeInTheDocument();
+  });
 });

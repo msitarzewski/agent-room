@@ -26,7 +26,14 @@ import type {
 } from "./types";
 
 const API_ROOT = "/api/v1";
+export const SESSION_EXPIRED_EVENT = "agent-room:session-expired";
 let csrfToken: string | null = null;
+
+export function notifySessionExpired() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  }
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -68,6 +75,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
         title: response.statusText || "Request failed",
         status: response.status,
       };
+    }
+    if (response.status === 401 && path !== "/auth/session") {
+      notifySessionExpired();
     }
     throw new ApiError({ ...problem, status: response.status });
   }
