@@ -50,7 +50,7 @@ type mcpTaskCreateInput struct {
 type mcpTaskTransitionInput struct {
 	ProjectID       string `json:"project_id,omitempty" jsonschema:"optional authorized project ID (defaults to the URL project_id when present)"`
 	TaskID          string `json:"task_id" jsonschema:"non-empty task identifier"`
-	Status          string `json:"status" jsonschema:"target task status: inbox, ready, working, review, completed, archived, blocked, cancelled, reopened, or failed"`
+	Status          string `json:"status" jsonschema:"target task status: inbox, ready, working, review, blocked, cancelled, reopened, or failed (completed and archived require human acceptance)"`
 	Reason          string `json:"reason,omitempty"`
 	ExpectedVersion int64  `json:"expected_version" jsonschema:"positive expected resource version"`
 	IdempotencyKey  string `json:"idempotency_key" jsonschema:"non-empty idempotency key of at most 200 characters"`

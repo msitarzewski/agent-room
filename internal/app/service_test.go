@@ -386,6 +386,20 @@ func TestServiceTaskAttentionAndClaimCommands(t *testing.T) {
 	if err != nil || decode[domain.Task](t, result.Resource).ReviewState != "requested" {
 		t.Fatalf("review request = %#v, %v", result, err)
 	}
+	if _, err := service.TransitionTask(ctx, taskActor, "project", "task", "completed", "", "agent-complete", 3, ""); !errors.Is(err, ErrDenied) {
+		t.Fatalf("non-human completed transition err=%v, want ErrDenied", err)
+	}
+	humanActor := actor("human", "task:transition")
+	humanActor.Human = true
+	if result, err = service.TransitionTask(ctx, humanActor, "project", "task", "completed", "", "human-complete", 3, ""); err != nil || decode[domain.Task](t, result.Resource).Status != "completed" {
+		t.Fatalf("human completed transition = %#v, %v", result, err)
+	}
+	if _, err := service.TransitionTask(ctx, taskActor, "project", "task", "archived", "", "agent-archive", 4, ""); !errors.Is(err, ErrDenied) {
+		t.Fatalf("non-human archived transition err=%v, want ErrDenied", err)
+	}
+	if result, err = service.TransitionTask(ctx, humanActor, "project", "task", "archived", "", "human-archive", 4, ""); err != nil || decode[domain.Task](t, result.Resource).Status != "archived" {
+		t.Fatalf("human archived transition = %#v, %v", result, err)
+	}
 	repo.put("project", domain.ResourceTask, "claimable", domain.Task{Base: base("claimable", 1, now), Status: "ready"})
 	result, err = service.ClaimTask(ctx, taskActor, "project", "claimable", "claim", 1, "")
 	if err != nil || decode[domain.Task](t, result.Resource).OwnerID != "agent" {

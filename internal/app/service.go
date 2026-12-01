@@ -430,6 +430,9 @@ func (s *Service) TransitionTask(ctx context.Context, actor Actor, projectID, ta
 	if !actor.Can("task:transition") {
 		return CommandResult{}, s.recordRejection(ctx, actor, projectID, "transition.task", string(domain.ResourceTask), taskID, idem, ErrDenied)
 	}
+	if (status == "completed" || status == "archived") && !actor.Human {
+		return CommandResult{}, s.recordRejection(ctx, actor, projectID, "transition.task", string(domain.ResourceTask), taskID, idem, ErrDenied)
+	}
 	payload, _ := json.Marshal(map[string]string{"status": status, "reason": reason})
 	cmd := domain.Command{
 		ID: s.ids.New(), ProjectID: projectID, Type: "transition.task", SubjectType: domain.ResourceTask,
