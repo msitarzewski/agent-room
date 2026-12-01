@@ -987,7 +987,7 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 		fleetCreated, err := auth.CreateFleetServiceTokenWithMetadata(
 			ctx, repository.Pool(), "httpapi-fleet-mcp", "Fleet MCP agent", "agent:fleet-mcp",
 			nil,
-			[]string{"project:create", "agent:read", "task:read", "task:write", "coordination:read", "coordination:create", "overview:read"},
+			[]string{"project:create", "agent:read", "task:read", "task:write", "task:claim", "task:transition", "task:review", "coordination:read", "coordination:create", "overview:read"},
 			nil,
 		)
 		if err != nil {
@@ -1035,6 +1035,23 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 		taskBody := readBody(taskResp)
 		if taskResp.StatusCode != http.StatusOK || strings.Contains(taskBody, `"isError":true`) || !strings.Contains(taskBody, `"First defect"`) {
 			t.Fatalf("fleet create_task status=%d body=%s", taskResp.StatusCode, taskBody)
+		}
+		var createdTaskID string
+		if err := repository.Pool().QueryRow(ctx, `SELECT id FROM resources WHERE project_id='agent-choice-repo' AND kind='task' LIMIT 1`).Scan(&createdTaskID); err != nil {
+			t.Fatal(err)
+		}
+		// Agent can claim -> working -> review, but cannot self-accept completed.
+		if body := readBody(mcpCall(t, mcpURL, headers, 708, "claim_task", `{"project_id":"agent-choice-repo","task_id":"`+createdTaskID+`","expected_version":1,"idempotency_key":"fleet-claim-1"}`)); strings.Contains(body, `"isError":true`) {
+			t.Fatalf("fleet claim_task failed: %s", body)
+		}
+		if body := readBody(mcpCall(t, mcpURL, headers, 709, "transition_task", `{"project_id":"agent-choice-repo","task_id":"`+createdTaskID+`","status":"working","expected_version":2,"idempotency_key":"fleet-work-1"}`)); strings.Contains(body, `"isError":true`) || !strings.Contains(body, `"working"`) {
+			t.Fatalf("fleet transition_task working failed: %s", body)
+		}
+		if body := readBody(mcpCall(t, mcpURL, headers, 710, "request_review", `{"project_id":"agent-choice-repo","task_id":"`+createdTaskID+`","reason":"Ready for review","expected_version":3,"idempotency_key":"fleet-review-1"}`)); strings.Contains(body, `"isError":true`) || !strings.Contains(body, `"review"`) {
+			t.Fatalf("fleet request_review failed: %s", body)
+		}
+		if body := readBody(mcpCall(t, mcpURL, headers, 711, "transition_task", `{"project_id":"agent-choice-repo","task_id":"`+createdTaskID+`","status":"completed","expected_version":4,"idempotency_key":"fleet-complete-denied"}`)); !strings.Contains(body, `"isError":true`) {
+			t.Fatalf("non-human agent transitioned task to completed: %s", body)
 		}
 
 		// Disabling fleet access on the project immediately removes it from list_projects and blocks access.

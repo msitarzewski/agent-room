@@ -594,7 +594,7 @@ func (s *Server) transitionTask(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, err)
 		return
 	}
-	result, err := s.service.TransitionTask(r.Context(), currentSession(r).User.Actor(), projectID, r.PathValue("id"), input.Status, input.Reason, idem, version, r.RemoteAddr)
+	result, err := s.service.TransitionTask(r.Context(), currentActor(r), projectID, r.PathValue("id"), input.Status, input.Reason, idem, version, r.RemoteAddr)
 	writeResult(w, result, err, http.StatusOK)
 }
 
