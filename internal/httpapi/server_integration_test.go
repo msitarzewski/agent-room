@@ -1394,6 +1394,74 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 		expectHTTPProblem(t, loginLimited, http.StatusTooManyRequests, "rate_limited")
 	})
 
+	t.Run("portfolio activity HTTP endpoint and MCP tool", func(t *testing.T) {
+		resp := api(http.MethodGet, "/api/v1/projects", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("projects status=%d body=%s", resp.StatusCode, readBody(resp))
+		}
+		var projPage struct {
+			Items []struct {
+				ID             string `json:"id"`
+				LastActivityAt string `json:"last_activity_at"`
+			} `json:"items"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&projPage); err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		foundActivity := false
+		for _, item := range projPage.Items {
+			if item.ID == projectID && item.LastActivityAt != "" {
+				foundActivity = true
+			}
+		}
+		if !foundActivity {
+			t.Fatalf("expected last_activity_at for %s in %+v", projectID, projPage.Items)
+		}
+
+		for _, badQuery := range []string{"?window=bad", "?cursor=0", "?limit=0"} {
+			bad := api(http.MethodGet, "/api/v1/portfolio/activity"+badQuery, nil, nil)
+			expectHTTPProblem(t, bad, http.StatusBadRequest, "validation_failed")
+		}
+
+		for _, window := range []string{"24h", "7d", "30d"} {
+			okResp := api(http.MethodGet, "/api/v1/portfolio/activity?window="+window+"&limit=10", nil, nil)
+			if okResp.StatusCode != http.StatusOK {
+				t.Fatalf("portfolio activity window=%s status=%d body=%s", window, okResp.StatusCode, readBody(okResp))
+			}
+			var actPage app.PortfolioActivityPage
+			if err := json.NewDecoder(okResp.Body).Decode(&actPage); err != nil {
+				t.Fatal(err)
+			}
+			_ = okResp.Body.Close()
+			if len(actPage.Items) == 0 {
+				t.Fatalf("expected non-empty portfolio activity for window=%s", window)
+			}
+			if window == "24h" && actPage.NextCursor > 0 {
+				nextResp := api(http.MethodGet, fmt.Sprintf("/api/v1/portfolio/activity?window=24h&limit=5&cursor=%d", actPage.NextCursor), nil, nil)
+				if nextResp.StatusCode != http.StatusOK {
+					t.Fatalf("paged portfolio activity status=%d body=%s", nextResp.StatusCode, readBody(nextResp))
+				}
+				_ = nextResp.Body.Close()
+			}
+		}
+
+		mcpHeaders := map[string]string{"Authorization": "Bearer " + serviceToken}
+		mcpResp := mcpCall(t, adapter.URL+"/api/v1/mcp", mcpHeaders, 91, "list_portfolio_activity", `{"window":"24h","limit":10}`)
+		if mcpResp.StatusCode != http.StatusOK {
+			t.Fatalf("mcp list_portfolio_activity status=%d body=%s", mcpResp.StatusCode, readBody(mcpResp))
+		}
+		body := readBody(mcpResp)
+		if !strings.Contains(body, projectID) || strings.Contains(body, `"isError":true`) {
+			t.Fatalf("unexpected mcp list_portfolio_activity response: %s", body)
+		}
+		mcpBad := mcpCall(t, adapter.URL+"/api/v1/mcp", mcpHeaders, 92, "list_portfolio_activity", `{"window":"nope"}`)
+		badBody := readBody(mcpBad)
+		if !strings.Contains(badBody, "window must be 24h, 7d, or 30d") {
+			t.Fatalf("expected invalid window error from MCP, got: %s", badBody)
+		}
+	})
+
 	t.Run("logout revokes the browser session", func(t *testing.T) {
 		logout := api(http.MethodPost, "/api/v1/auth/logout", nil, mutationHeaders("logout", 0))
 		if logout.StatusCode != http.StatusNoContent {

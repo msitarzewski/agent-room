@@ -1417,6 +1417,78 @@ func TestRepositoryCommandEventProjectionRoundTrip(t *testing.T) {
 		}
 	})
 
+	t.Run("portfolio activity excludes heartbeats, respects coordination visibility, and paginates", func(t *testing.T) {
+		p1, p2 := "portfolio-act-1", "portfolio-act-2"
+		if _, err := repo.EnsureProject(ctx, p1, "Portfolio One"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.EnsureProject(ctx, p2, "Portfolio Two"); err != nil {
+			t.Fatal(err)
+		}
+		op := app.Actor{ID: "operator", Human: true, Capabilities: map[string]struct{}{
+			"resource:read": {}, "resource:write": {}, "event:read": {}, "evidence:write": {},
+			"task:write": {}, "chat_message:write": {}, "coordination:create": {}, "coordination:read": {},
+		}}
+		limited := app.Actor{ID: "viewer", Human: false, Capabilities: map[string]struct{}{
+			"event:read": {}, "coordination:read": {},
+		}}
+		if _, err := service.Create(ctx, op, domain.ResourceAgent, p1, "pa-agent-a", domain.Agent{Base: domain.Base{ID: "agent_a"}, DisplayName: "Agent A", Kind: "worker", Status: "active"}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Create(ctx, op, domain.ResourceAgent, p1, "pa-agent-b", domain.Agent{Base: domain.Base{ID: "agent_b"}, DisplayName: "Agent B", Kind: "worker", Status: "active"}, ""); err != nil {
+			t.Fatal(err)
+		}
+		ev1, err := service.Create(ctx, op, domain.ResourceEvidence, p1, "pa-ev-1", domain.Evidence{Base: domain.Base{ID: "pa-ev-1"}, Kind: "acceptance", Summary: "First shipped build", Source: domain.Source{System: "codex"}}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		privActor := app.Actor{ID: "agent_a", Capabilities: map[string]struct{}{"coordination:create": {}, "coordination:read": {}}}
+		privReq, err := service.CreateCoordination(ctx, privActor, p1, "pa-priv-req", app.CreateCoordinationInput{
+			ID: "pa-priv-1", Kind: "review", Title: "Private handoff", Body: "Secret body",
+			Recipient: domain.CoordinationRecipient{Type: "agent", ID: "agent_b"},
+		}, "mcp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		chatRes, err := service.Create(ctx, op, domain.ResourceChatMessage, p2, "pa-chat-1", domain.ChatMessage{Base: domain.Base{ID: "pa-chat-1"}, AuthorID: "agent_a", Role: "agent", Body: "Milestone merged"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		since := time.Now().UTC().Add(-time.Hour)
+		// Limited actor should not see the private coordination request and cannot probe its cursor.
+		page1, err := service.PortfolioActivity(ctx, map[string]app.Actor{p1: limited, p2: limited}, app.PortfolioActivityQuery{Since: since, Limit: 1})
+		if err != nil || len(page1.Items) != 1 || page1.Items[0].ID != chatRes.Event.ID || page1.NextCursor == 0 {
+			t.Fatalf("limited page1=%+v err=%v", page1, err)
+		}
+		page2, err := service.PortfolioActivity(ctx, map[string]app.Actor{p1: limited, p2: limited}, app.PortfolioActivityQuery{Since: since, Cursor: page1.NextCursor, Limit: 5})
+		if err != nil {
+			t.Fatalf("limited page2 err=%v", err)
+		}
+		for _, item := range page2.Items {
+			if item.ID == privReq.Event.ID {
+				t.Fatalf("private coordination request leaked to non-recipient: %+v", item)
+			}
+			if item.Type == "project.observed" || item.Type == "agent.observed" || item.Type == "session.observed" {
+				t.Fatalf("heartbeat event leaked into portfolio activity: %+v", item)
+			}
+		}
+		if _, err := service.PortfolioActivity(ctx, map[string]app.Actor{p1: limited}, app.PortfolioActivityQuery{Since: since, Cursor: privReq.Event.Cursor, Limit: 5}); err == nil {
+			t.Fatal("private coordination cursor probe was accepted")
+		}
+		// Operator sees all events including the coordination request and evidence across both projects.
+		opPage, err := service.PortfolioActivity(ctx, map[string]app.Actor{p1: op, p2: op}, app.PortfolioActivityQuery{Since: since, Limit: 20})
+		if err != nil {
+			t.Fatalf("operator portfolio activity failed: %v", err)
+		}
+		seen := map[string]bool{}
+		for _, item := range opPage.Items {
+			seen[item.ID] = true
+		}
+		if !seen[ev1.Event.ID] || !seen[privReq.Event.ID] || !seen[chatRes.Event.ID] {
+			t.Fatalf("missing expected events in operator page: %+v", opPage.Items)
+		}
+	})
+
 }
 
 type integrationController struct {

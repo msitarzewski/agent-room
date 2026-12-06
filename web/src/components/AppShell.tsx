@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import { useAuth } from "../auth/AuthContext";
 import { useStream } from "../stream/StreamContext";
 import { RelativeTime, StatusPill } from "./Common";
@@ -18,6 +18,7 @@ const navigation = [
 ];
 
 const PORTFOLIO_OPTION = "__portfolio__";
+const RECENT_PROJECT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function AppShell({ children, pathname, navigate }: {
   children: ReactNode;
@@ -26,8 +27,18 @@ export function AppShell({ children, pathname, navigate }: {
 }) {
   const { session, projects, projectId, setProjectId, logout } = useAuth();
   const stream = useStream();
+  const [mountedAt] = useState(() => Date.now());
   const isPortfolio = pathname === "/portfolio";
   const activeProject = projects.find((project) => project.id === projectId) ?? null;
+  const recentCutoff = mountedAt - RECENT_PROJECT_WINDOW_MS;
+  const recentProjects = projects
+    .filter((project) => {
+      const parsed = Date.parse(project.last_activity_at ?? "");
+      return Number.isFinite(parsed) && parsed >= recentCutoff;
+    })
+    .sort((a, b) => Date.parse(b.last_activity_at ?? "") - Date.parse(a.last_activity_at ?? "") || a.name.localeCompare(b.name));
+  const recentIds = new Set(recentProjects.map((project) => project.id));
+  const otherProjects = projects.filter((project) => !recentIds.has(project.id));
 
   const handleNavClick = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
@@ -70,7 +81,20 @@ export function AppShell({ children, pathname, navigate }: {
             {projects.length === 0 ? <option value="">No authorized projects</option> : (
               <option value={PORTFOLIO_OPTION}>All projects (Portfolio)</option>
             )}
-            {projects.map((project) => <option value={project.id} key={project.id}>{project.name}</option>)}
+            {recentProjects.length > 0 ? (
+              <>
+                <optgroup label="Active recently">
+                  {recentProjects.map((project) => <option value={project.id} key={project.id}>{project.name}</option>)}
+                </optgroup>
+                {otherProjects.length > 0 ? (
+                  <optgroup label="All projects">
+                    {otherProjects.map((project) => <option value={project.id} key={project.id}>{project.name}</option>)}
+                  </optgroup>
+                ) : null}
+              </>
+            ) : (
+              projects.map((project) => <option value={project.id} key={project.id}>{project.name}</option>)
+            )}
           </select>
         </label>
         <nav aria-label="Primary navigation">

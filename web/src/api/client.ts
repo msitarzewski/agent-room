@@ -13,6 +13,8 @@ import type {
   HealthSnapshot,
   Page,
   PageCursor,
+  PortfolioActivityPage,
+  PortfolioActivityWindow,
   Problem,
   Project,
   ProjectBrief,
@@ -119,6 +121,20 @@ export const api = {
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   projects: async () => {
     const value = await request<Page<Project> | null>("/projects");
+    return {
+      ...(value ?? {}),
+      items: Array.isArray(value?.items) ? value.items : [],
+    };
+  },
+  portfolioActivity: async (
+    window: PortfolioActivityWindow = "7d",
+    limit = 40,
+    signal?: AbortSignal,
+    cursor?: number,
+  ) => {
+    const params = new URLSearchParams({ window, limit: String(limit) });
+    if (cursor !== undefined) params.set("cursor", String(cursor));
+    const value = await request<PortfolioActivityPage | null>(`/portfolio/activity?${params.toString()}`, { signal });
     return {
       ...(value ?? {}),
       items: Array.isArray(value?.items) ? value.items : [],

@@ -181,6 +181,122 @@ func (s *Service) ListEvents(ctx context.Context, actor Actor, projectID string,
 	return s.repo.Events(ctx, projectID, actor, query)
 }
 
+func (s *Service) PortfolioActivity(ctx context.Context, actors map[string]Actor, query PortfolioActivityQuery) (PortfolioActivityPage, error) {
+	if query.Cursor < 0 {
+		return PortfolioActivityPage{}, Invalid("cursor must be non-negative")
+	}
+	if query.Since.IsZero() {
+		query.Since = s.clock.Now().UTC().Add(-7 * 24 * time.Hour)
+	}
+	if query.Limit <= 0 {
+		query.Limit = 50
+	}
+	query.Limit = min(query.Limit, 200)
+	readable := make(map[string]Actor, len(actors))
+	for projectID, actor := range actors {
+		if actor.Can("event:read") || actor.Can("resource:read") {
+			readable[projectID] = actor
+		}
+	}
+	if len(readable) == 0 {
+		return PortfolioActivityPage{Items: make([]PortfolioActivityItem, 0), Since: query.Since}, nil
+	}
+	provider, ok := s.repo.(PortfolioActivityRepository)
+	if !ok {
+		return PortfolioActivityPage{}, ErrUnsupported
+	}
+	events, projectNames, nextCursor, err := provider.PortfolioEvents(ctx, readable, query)
+	if err != nil {
+		return PortfolioActivityPage{}, err
+	}
+	items := make([]PortfolioActivityItem, 0, len(events))
+	for _, event := range events {
+		items = append(items, summarizeActivityEvent(event, projectNames[event.ProjectID]))
+	}
+	return PortfolioActivityPage{Items: items, NextCursor: nextCursor, Since: query.Since}, nil
+}
+
+func summarizeActivityEvent(event domain.Event, projectName string) PortfolioActivityItem {
+	item := PortfolioActivityItem{
+		ID:          event.ID,
+		Cursor:      event.Cursor,
+		ProjectID:   event.ProjectID,
+		ProjectName: projectName,
+		Type:        event.Type,
+		SubjectType: event.SubjectType,
+		SubjectID:   event.SubjectID,
+		ActorID:     event.ActorID,
+		OccurredAt:  event.OccurredAt,
+	}
+	if item.ProjectName == "" {
+		item.ProjectName = event.ProjectID
+	}
+	if event.SubjectType == domain.ResourceTask {
+		item.TaskID = event.SubjectID
+	}
+	var envelope struct {
+		Title       string `json:"title"`
+		Summary     string `json:"summary"`
+		Description string `json:"description"`
+		Body        string `json:"body"`
+		Reason      string `json:"reason"`
+		Detail      string `json:"detail"`
+		Kind        string `json:"kind"`
+		Status      string `json:"status"`
+		TaskID      string `json:"task_id"`
+		Resource    *struct {
+			Title       string `json:"title"`
+			Summary     string `json:"summary"`
+			Description string `json:"description"`
+			Body        string `json:"body"`
+			Reason      string `json:"reason"`
+			Detail      string `json:"detail"`
+			Kind        string `json:"kind"`
+			Status      string `json:"status"`
+			TaskID      string `json:"task_id"`
+		} `json:"resource"`
+	}
+	if json.Unmarshal(event.Payload, &envelope) == nil {
+		title := envelope.Title
+		summary := firstNonEmpty(envelope.Summary, envelope.Body, envelope.Reason, envelope.Detail, envelope.Description)
+		kind, status, taskID := envelope.Kind, envelope.Status, envelope.TaskID
+		if envelope.Resource != nil {
+			r := envelope.Resource
+			title = firstNonEmpty(r.Title, title)
+			summary = firstNonEmpty(r.Summary, r.Body, r.Reason, r.Detail, r.Description, summary)
+			kind = firstNonEmpty(r.Kind, kind)
+			status = firstNonEmpty(r.Status, status)
+			taskID = firstNonEmpty(r.TaskID, taskID)
+		}
+		item.Title = truncateActivityText(title, 160)
+		item.Summary = truncateActivityText(summary, 280)
+		item.Kind = kind
+		item.Status = status
+		if taskID != "" {
+			item.TaskID = taskID
+		}
+	}
+	return item
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func truncateActivityText(value string, maxRunes int) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
+	runes := []rune(clean)
+	if len(runes) <= maxRunes {
+		return clean
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+}
+
 // ReadVisiblePage fills a browsing page using the same recipient checks as the
 // live stream. read returns raw bounded batches from the caller's snapshot.
 func (query EventQuery) ReadVisiblePage(actor Actor, read func(EventQuery) (EventPage, error)) (EventPage, error) {

@@ -100,6 +100,21 @@ paths:
           description: Available projects and project-scoped capabilities
           content: {application/json: {schema: {$ref: "#/components/schemas/ProjectSummaryPage"}}}
         "401": {$ref: "#/components/responses/Unauthorized"}
+  /portfolio/activity:
+    get:
+      operationId: listPortfolioActivity
+      summary: List recent non-heartbeat progress events across authorized projects
+      tags: [Coordination]
+      parameters:
+        - {name: window, in: query, description: "Time window to scan (24h, 7d default, or 30d)", schema: {type: string, enum: [24h, 7d, 30d]}}
+        - {name: cursor, in: query, description: Exclusive older-page event cursor, schema: {type: integer, format: int64, minimum: 1}}
+        - {name: limit, in: query, description: Maximum number of activity items to return (1 to 200), schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        "200":
+          description: Cross-project activity page newest-first
+          content: {application/json: {schema: {$ref: "#/components/schemas/PortfolioActivityPage"}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
   /workspace:
     get:
       operationId: getWorkspaceSnapshot
@@ -955,6 +970,7 @@ components:
         name: {type: string}
         version: {type: integer, format: int64, minimum: 1}
         updated_at: {type: string, format: date-time}
+        last_activity_at: {type: string, format: date-time}
         fleet_access_enabled: {type: boolean}
         capabilities: {type: array, items: {type: string}}
     ProjectSummaryPage:
@@ -962,6 +978,31 @@ components:
       required: [items]
       properties:
         items: {type: array, items: {$ref: "#/components/schemas/ProjectSummary"}}
+    PortfolioActivityItem:
+      type: object
+      required: [id, cursor, project_id, project_name, type, subject_type, subject_id, actor_id, occurred_at]
+      properties:
+        id: {type: string}
+        cursor: {type: integer, format: int64, minimum: 1}
+        project_id: {type: string}
+        project_name: {type: string}
+        type: {type: string}
+        subject_type: {type: string}
+        subject_id: {type: string}
+        actor_id: {type: string}
+        occurred_at: {type: string, format: date-time}
+        title: {type: string}
+        summary: {type: string}
+        kind: {type: string}
+        status: {type: string}
+        task_id: {type: string}
+    PortfolioActivityPage:
+      type: object
+      required: [items, since]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/PortfolioActivityItem"}}
+        next_cursor: {type: integer, format: int64, minimum: 1}
+        since: {type: string, format: date-time}
     WorkspaceSnapshot:
       type: object
       additionalProperties: false
