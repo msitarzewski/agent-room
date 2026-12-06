@@ -44,6 +44,8 @@ type mcpTaskCreateInput struct {
 	Priority       string   `json:"priority,omitempty" jsonschema:"task priority: low, normal, high, or critical (default normal)"`
 	Status         string   `json:"status,omitempty" jsonschema:"starting task status: inbox or ready (default ready)"`
 	Dependencies   []string `json:"dependencies,omitempty" jsonschema:"optional list of dependency task IDs"`
+	WaveID         string   `json:"wave_id,omitempty" jsonschema:"optional wave identifier (at most 128 ASCII characters)"`
+	Gate           bool     `json:"gate,omitempty" jsonschema:"optional hard-gate task marker"`
 	IdempotencyKey string   `json:"idempotency_key" jsonschema:"non-empty idempotency key of at most 200 characters"`
 }
 
@@ -391,6 +393,8 @@ func (s *Server) mcpHandler() http.Handler {
 					Status:       status,
 					Priority:     priority,
 					Dependencies: dependencies,
+					WaveID:       input.WaveID,
+					Gate:         input.Gate,
 					Source:       domain.Source{System: "mcp"},
 				}
 				result, err := s.service.Create(ctx, actor, domain.ResourceTask, projectID, input.IdempotencyKey, task, "mcp")

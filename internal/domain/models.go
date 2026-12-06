@@ -199,6 +199,8 @@ type Session struct {
 type Task struct {
 	Base
 	Title             string           `json:"title"`
+	WaveID            string           `json:"wave_id,omitempty"`
+	Gate              bool             `json:"gate,omitempty"`
 	Description       string           `json:"description,omitempty"`
 	OwnerID           string           `json:"owner_id,omitempty"`
 	Status            string           `json:"status"`

@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -179,16 +180,23 @@ func sameReportOwner(info os.FileInfo) bool {
 	return uint64(owner.Uid) == uint64(uid)
 }
 
-func lockReportDirectory(path string) (*os.File, error) {
+func ensurePrivateReportDirectory(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
-		return nil, errors.New("private report state directory cannot be created")
+		return errors.New("private report state directory cannot be created")
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
-		return nil, errors.New("private report state directory is unavailable")
+		return errors.New("private report state directory is unavailable")
 	}
 	if !sameReportOwner(info) || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
-		return nil, errors.New("report state requires a current-user directory with mode 0700")
+		return errors.New("report state requires a current-user directory with mode 0700")
+	}
+	return nil
+}
+
+func lockReportDirectory(path string) (*os.File, error) {
+	if err := ensurePrivateReportDirectory(path); err != nil {
+		return nil, err
 	}
 	lock, err := openPrivateReportFile(filepath.Join(path, "report.lock"), true)
 	if err != nil {
@@ -460,4 +468,60 @@ func publishReport(client *http.Client, tokenFile, endpoint, projectID string, b
 	}
 	defer response.Body.Close()
 	return response.StatusCode, nil
+}
+
+const maxCockpitLineBytes = 32 << 10
+
+// BatchReportResult identifies the result by its one-based JSONL line number.
+type BatchReportResult struct {
+	Line int `json:"line"`
+	ReportResult
+	Error string `json:"error,omitempty"`
+}
+
+// BatchReport streams trusted JSONL metadata through Report, with a 32 KiB
+// bound per line. Invalid input stops the batch; delivery failures are
+// reported per lane without preventing subsequent independent deliveries.
+func BatchReport(input io.Reader, defaults ReportOptions) ([]BatchReportResult, error) {
+	results := make([]BatchReportResult, 0)
+	if defaults.RetryOnly {
+		return results, errors.New("batch reporting cannot be combined with retry-only")
+	}
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 4096), maxCockpitLineBytes+2)
+	var batchErr error
+	for line := 1; scanner.Scan(); line++ {
+		data := scanner.Bytes()
+		if len(data) > maxCockpitLineBytes {
+			return results, errors.Join(batchErr, fmt.Errorf("cockpit line %d exceeds 32 KiB", line))
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		var lane *CockpitLane
+		if !json.Valid(data) || decoder.Decode(&lane) != nil || lane == nil {
+			return results, errors.Join(batchErr, fmt.Errorf("invalid cockpit JSON object on line %d", line))
+		}
+		options, err := lane.Normalize(defaults)
+		if err != nil {
+			return results, errors.Join(batchErr, fmt.Errorf("cockpit line %d: %w", line, err))
+		}
+		var result ReportResult
+		if lane.StateDir == "" {
+			// The shared root must also be private, not just its identity queues.
+			err = ensurePrivateReportDirectory(defaults.StateDir)
+		}
+		if err == nil {
+			result, err = Report(options)
+		}
+		entry := BatchReportResult{Line: line, ReportResult: result}
+		if err != nil {
+			entry.Error = err.Error()
+			batchErr = errors.Join(batchErr, fmt.Errorf("cockpit line %d: %w", line, err))
+		}
+		results = append(results, entry)
+	}
+	if scanner.Err() != nil {
+		return results, errors.Join(batchErr, fmt.Errorf("cockpit line %d exceeds 32 KiB or could not be read", len(results)+1))
+	}
+	return results, batchErr
 }

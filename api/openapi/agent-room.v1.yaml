@@ -1307,6 +1307,8 @@ components:
             owner_id: {type: string}
             status: {$ref: "#/components/schemas/TaskStatus"}
             priority: {type: string, enum: [low, normal, high, critical]}
+            wave_id: {type: string, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"}
+            gate: {type: boolean, description: Marks a hard-gate task within a wave.}
             dependencies: {type: array, items: {type: string}}
             budget_id: {type: string}
             review_state: {type: string}

@@ -484,6 +484,12 @@ func (s *Service) Create(ctx context.Context, actor Actor, kind domain.ResourceT
 	if err := json.Unmarshal(raw, &base); err != nil {
 		return CommandResult{}, err
 	}
+	if kind == domain.ResourceTask {
+		raw, err = normalizeTaskWave(raw)
+		if err != nil {
+			return CommandResult{}, err
+		}
+	}
 	raw, err = s.validateResourceLinks(ctx, projectID, kind, raw)
 	if err != nil {
 		return CommandResult{}, err
@@ -503,6 +509,32 @@ func (s *Service) Create(ctx context.Context, actor Actor, kind domain.ResourceT
 		}
 		return normalizeBase(raw, base.ID, projectID, 1, s.clock.Now()), string(kind) + ".created", nil
 	})
+}
+
+var waveIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+
+func normalizeTaskWave(raw json.RawMessage) (json.RawMessage, error) {
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return nil, err
+	}
+	value, ok := document["wave_id"]
+	if !ok {
+		return raw, nil
+	}
+	var waveID string
+	if err := json.Unmarshal(value, &waveID); err != nil {
+		return nil, Invalid("wave_id must be a bounded ASCII identifier")
+	}
+	waveID = strings.TrimSpace(waveID)
+	if waveID != "" && !waveIDPattern.MatchString(waveID) {
+		return nil, Invalid("wave_id must be a bounded ASCII identifier")
+	}
+	delete(document, "wave_id")
+	if waveID != "" {
+		document["wave_id"], _ = json.Marshal(waveID)
+	}
+	return json.Marshal(document)
 }
 
 func (s *Service) validateResourceLinks(ctx context.Context, projectID string, kind domain.ResourceType, raw json.RawMessage) (json.RawMessage, error) {

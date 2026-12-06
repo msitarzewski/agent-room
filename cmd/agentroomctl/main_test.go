@@ -1,12 +1,16 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/msitarzewski/agent-room/internal/adapters"
 	"github.com/msitarzewski/agent-room/internal/auth"
 )
 
@@ -59,5 +63,69 @@ func TestSummarizeServiceTokenExpiry(t *testing.T) {
 	}
 	if summary.Expired[0].ID != "expired" || summary.Expiring[0].ID != "expiring" {
 		t.Fatalf("unexpected token classification: %+v", summary)
+	}
+}
+
+func TestReportBatchStdin(t *testing.T) {
+	root := t.TempDir()
+	token := filepath.Join(root, "token")
+	if err := os.WriteFile(token, []byte("fixture-only-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("project_id") != "project" {
+			t.Error("project flag was not used as the batch default")
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	input, err := os.CreateTemp(root, "stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	output, err := os.CreateTemp(root, "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	if _, err := input.WriteString(`{"runtime":"codex","agent_id":"agent","instance_id":"instance","display_name":"Agent","session_id":"native","cockpit_state":"working"}` + "\n" + `{"runtime":"claude","agent_id":"other","instance_id":"other","display_name":"Other","session_id":"other","cockpit_state":"done"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	previousIn, previousOut, previousArgs := os.Stdin, os.Stdout, os.Args
+	defer func() { os.Stdin, os.Stdout, os.Args = previousIn, previousOut, previousArgs }()
+	os.Stdin, os.Stdout = input, output
+	os.Args = []string{"agentroomctl", "report", "--batch-stdin", "--project-id", "project", "--state-dir", filepath.Join(root, "state"), "--token-file", token, "--adapter-url", server.URL, "--timeout", "2s"}
+	t.Setenv("AGENTROOM_DATABASE_URL", "invalid-database-never-contacted")
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := output.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	var results []adapters.BatchReportResult
+	if err := json.NewDecoder(output).Decode(&results); err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || results[0].Delivered != 1 || results[1].Delivered != 1 {
+		t.Fatalf("batch output: %+v", results)
+	}
+	if err := input.Truncate(0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.WriteString("not-json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err == nil || !strings.Contains(err.Error(), "invalid cockpit JSON") {
+		t.Fatalf("invalid batch error = %v", err)
 	}
 }
