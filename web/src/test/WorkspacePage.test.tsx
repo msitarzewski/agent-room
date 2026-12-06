@@ -10,7 +10,7 @@ import { loadPortfolio } from "../workspace/data";
 import type * as DataModule from "../workspace/data";
 import type { PortfolioEntry } from "../workspace/data";
 import { useWorkspace } from "../workspace/useWorkspace";
-import { agent, artifact, attention, authenticatedSession, claim, evidence, run, task } from "./fixtures";
+import { agent, approval, artifact, attention, authenticatedSession, claim, evidence, run, task } from "./fixtures";
 
 interface Harness {
   auth: { projects: Project[]; projectId: string | null; session?: SessionEnvelope; setProjectId: ReturnType<typeof vi.fn> };
@@ -208,6 +208,57 @@ describe("observatory navigation and evidence", () => {
     expect(report.getByText("source-native-id")).toBeInTheDocument();
     expect(report.queryByText(/Latest source verification/)).not.toBeInTheDocument();
     expect(inspector().getByText(humanDescription)).toBeInTheDocument();
+  });
+
+  it("shows driver-worker lineage on participants and runs and summarizes waves in the project inspector", async () => {
+    const snapshot = harness.workspace.snapshot!;
+    snapshot.resources.agents = [
+      agent,
+      { ...agent, id: "agent_lead", display_name: "Lead coordinator" },
+      { ...agent, id: "agent_worker", display_name: "Parallel worker", driver_agent_id: "agent_lead", parent_session_id: "lead-session-7" },
+    ];
+    snapshot.resources.runs = [
+      { ...run, driver_agent_id: "agent_lead", parent_session_id: "lead-session-7" },
+      { ...run, id: "run_unregistered_driver", summary: "Detached audit", driver_agent_id: "agent_offscreen" },
+      { ...run, id: "run_other_task", task_id: "dependency", summary: "Other lane", driver_agent_id: "agent_lead" },
+    ];
+    snapshot.resources.tasks = [
+      { ...snapshot.resources.tasks[0]!, wave_id: "wave-3", gate: true, updated_at: "2026-10-13T18:00:00Z" },
+      { ...snapshot.resources.tasks[1]!, wave_id: "wave-3", gate: true, status: "completed", updated_at: "2026-10-13T17:00:00Z" },
+      { ...task, id: "lane_docs", title: "Docs lane", wave_id: "wave-2", status: "blocked", dependencies: [], updated_at: "2026-10-12T09:00:00Z" },
+    ];
+    snapshot.resources.approvals = [
+      { ...approval, id: "approval_gate", kind: "task_gate", status: "pending", resource_type: "task", resource_id: task.id, context: undefined },
+      { ...approval, id: "approval_done", status: "approved", resource_type: "task", resource_id: "lane_docs" },
+    ];
+
+    const { container, unmount } = await openPage("/workspace?project=project_alpha");
+    const waves = within(inspector().getByRole("region", { name: "Waves" }));
+    const items = waves.getAllByRole("listitem");
+    expect(items.map((item) => item.querySelector("strong")?.textContent)).toEqual(["wave-3", "wave-2"]);
+    expect(within(items[0]!).getByText("1/2 hard gates complete · 2 lanes")).toBeInTheDocument();
+    expect(within(items[0]!).getByRole("link", { name: "1 gate approval pending" })).toHaveAttribute("href", "/approvals");
+    expect(within(items[1]!).getByText("No hard gates declared · 1 lane · 1 blocked")).toBeInTheDocument();
+    expect(within(items[1]!).queryByRole("link")).not.toBeInTheDocument();
+
+    const participants = within(inspector().getByRole("region", { name: "Recorded participants" }));
+    const worker = participants.getByText("Agent · Parallel worker").closest("article")!;
+    expect(within(worker).getByText("Driven by Lead coordinator")).toBeInTheDocument();
+    expect(within(worker).getByText("lead-session-7")).toBeInTheDocument();
+    const lead = participants.getByText("Agent · Lead coordinator").closest("article")!;
+    expect(within(lead).queryByText(/Driven by/)).not.toBeInTheDocument();
+    expect((await axe(container)).violations).toEqual([]);
+    unmount();
+
+    await openPage("/workspace?project=project_alpha&task=task_1");
+    expect(inspector().getByText("Wave: wave-3")).toBeInTheDocument();
+    expect(inspector().getByText("Hard gate")).toBeInTheDocument();
+    const runs = within(inspector().getByRole("heading", { name: "Runs" }).closest("section")!);
+    const driven = runs.getByText(run.summary!).closest("article")!;
+    expect(within(driven).getByText("Driven by Lead coordinator")).toBeInTheDocument();
+    expect(within(driven).getByText("lead-session-7")).toBeInTheDocument();
+    expect(runs.getByText("Driven by agent_offscreen")).toBeInTheDocument();
+    expect(runs.queryByText("Other lane")).not.toBeInTheDocument();
   });
 
   it("opens a project, follows actual task/dependency/evidence links, and returns to portfolio", async () => {
