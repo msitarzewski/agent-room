@@ -730,9 +730,10 @@ func (r *Repository) PortfolioEvents(ctx context.Context, actors map[string]app.
 		pivotTime = pivot.OccurredAt
 	}
 
-	items := make([]domain.Event, 0, query.Limit)
+	limit := min(max(query.Limit, 1), 200)
+	items := make([]domain.Event, 0)
 	names := make(map[string]string)
-	fetchLimit := query.Limit + 1
+	fetchLimit := limit + 1
 	for {
 		args := []any{projectIDs, query.Since, fetchLimit}
 		predicate := "e.project_id = ANY($1::text[]) AND e.event_type NOT IN ('project.observed','agent.observed','session.observed') AND e.occurred_at >= $2"
@@ -771,7 +772,7 @@ func (r *Repository) PortfolioEvents(ctx context.Context, actors map[string]app.
 			if !app.CoordinationEventVisible(actors[event.ProjectID], event) {
 				continue
 			}
-			if len(items) == query.Limit {
+			if len(items) == limit {
 				return items, names, items[len(items)-1].Cursor, nil
 			}
 			items = append(items, event)
