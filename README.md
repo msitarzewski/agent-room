@@ -296,7 +296,7 @@ compact wave summary and the driver-worker lineage of participants and runs.
 
 ### 4. Bridge an external terminal cockpit
 
-Terminal cockpits (tmux, Warp, iTerm, Glass, CI runners, or a custom tab
+Terminal cockpits (tmux, Warp, iTerm, CI runners, or a custom tab
 manager) own live execution: spawning tabs, reading screens, and handing
 keystrokes to a person. Agent Room does not take that over. Instead, a cockpit
 streams its per-tab state into `agentroomctl report --batch-stdin`, one JSON
@@ -316,7 +316,7 @@ object per line:
 | `cockpit_state` | Meaning |
 |---|---|
 | `working` | The tab is actively executing. |
-| `needs-you` | The agent waits on a person (permission prompt or question). |
+| `needs-you` / `needs_input` | The agent waits on a person (permission prompt or question). |
 | `blocked` | The agent cannot proceed without an external change. |
 | `idle` | The agent is available with no current work. |
 | `done` | The agent finished its current work. |
