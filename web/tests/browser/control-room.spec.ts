@@ -428,6 +428,66 @@ test(`keeps necessary workspace information separate at ${viewport.width}px and 
 });
 }
 
+for (const viewport of [
+  { width: 1440, height: 1000 },
+  { width: 760, height: 900 },
+  { width: 390, height: 844 },
+]) {
+test(`rolls up waves, hard gates and driver lineage without overflow at ${viewport.width}px`, async ({ page }, testInfo) => {
+  await boot(page);
+  const longWave = `wave-${"multi-repository-release-".repeat(6)}final`;
+  const longSession = `lead-session-${"NativeConversation".repeat(8)}`;
+  const baseTask = data["/api/v1/tasks"]![0] as Record<string, unknown>;
+  const tasks = [
+    { ...baseTask, title: `API contract hard gate ${"with complete verification ".repeat(6)}`, wave_id: longWave, gate: true, status: "working", updated_at: "2026-07-27T13:00:00Z" },
+    { ...baseTask, id: "task_lane", title: "Rollup UI lane", wave_id: longWave, status: "blocked", blocked_reason: "Waiting for the contract.", review_state: undefined, approval_state: undefined },
+    { ...baseTask, id: "task_wave_2", title: "Release smoke gate", wave_id: "wave-2", gate: true, status: "completed", updated_at: "2026-07-26T12:00:00Z" },
+  ];
+  const approvals = [
+    ...(data["/api/v1/approvals"] ?? []),
+    { ...(data["/api/v1/approvals"]![0] as Record<string, unknown>), id: "approval_gate", kind: "task_gate", status: "pending", resource_type: "task", resource_id: "task_1", reason: `Go/no-go for the wave. ${"Evidence is attached and reviewed. ".repeat(8)}`, context: undefined },
+  ];
+  const builder = data["/api/v1/agents"]![0] as Record<string, unknown>;
+  const agents = [
+    { ...builder, id: "agent_lead", display_name: "Lead coordinator" },
+    { ...builder, driver_agent_id: "agent_lead", parent_session_id: longSession },
+  ];
+  const runs = [{ ...(data["/api/v1/runs"]![0] as Record<string, unknown>), driver_agent_id: "agent_lead", parent_session_id: longSession }];
+  await page.route("**/api/v1/tasks?*", (route) => route.fulfill({ json: { items: tasks, next_cursor: null } }));
+  await page.route("**/api/v1/approvals?*", (route) => route.fulfill({ json: { items: approvals, next_cursor: null } }));
+  await page.route("**/api/v1/workspace?*", (route) => route.fulfill({ json: { project_id: "project_alpha", cursor: 42, generated_at: new Date().toISOString(), resources: {
+    tasks, agents, runs, approvals, attention: [], evidence: data["/api/v1/evidence"], artifacts: [], claims: [], requests: [],
+  }, sources: [] } }));
+  await page.setViewportSize(viewport);
+
+  await page.goto("/tasks");
+  const rollup = page.getByRole("region", { name: "Waves & hard gates" });
+  await expect(rollup).toBeVisible();
+  await expect(rollup.getByRole("heading", { level: 3 })).toHaveText([longWave, "wave-2"]);
+  await expect(rollup.getByText("Go/no-go pending · 1 approval")).toBeVisible();
+  await expect(rollup.getByText("Owner agent_builder · 1 linked evidence record")).toBeVisible();
+  const overflow = () => page.evaluate((selectors) => ({
+    document: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    elements: Array.from(document.querySelectorAll<HTMLElement>(selectors)).filter((element) => element.scrollWidth > element.clientWidth + 1).map((element) => element.className),
+  }), ".wave-card, .wave-card .card-heading, .wave-counts, .wave-gates li, .wave-decision, .wave-badge, .task-card, .observatory-inspector, .wave-summary__list li");
+  expect(await overflow()).toEqual({ document: false, elements: [] });
+  expect((await new AxeBuilder({ page }).include(".wave-rollup").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath(`waves-tasks-${viewport.width}.png`), fullPage: true });
+  await rollup.getByRole("button", { name: `Filter to wave ${longWave}` }).click();
+  await expect(page.locator(".task-board")).not.toContainText("Release smoke gate");
+  await expect(page.locator(".task-board .wave-badge", { hasText: "Hard gate" })).toHaveCount(1);
+
+  await page.goto("/workspace?project=project_alpha&task=task_1");
+  const inspector = page.getByRole("complementary", { name: "Workspace inspector" });
+  await expect(inspector.getByRole("region", { name: "Waves" })).toContainText("1 gate approval pending");
+  await expect(inspector.getByRole("region", { name: "Recorded participants" })).toContainText("Driven by Lead coordinator");
+  await expect(inspector.getByText("Driven by Lead coordinator")).toHaveCount(2);
+  await expect(inspector.getByText(longSession)).toHaveCount(2);
+  expect(await overflow()).toEqual({ document: false, elements: [] });
+  await inspector.screenshot({ path: testInfo.outputPath(`waves-inspector-${viewport.width}.png`) });
+});
+}
+
 test("unfolds the observatory into task evidence and a real dependency", async ({ page }, testInfo) => {
   await boot(page);
   await page.getByRole("link", { name: /Agent Room/ }).click();

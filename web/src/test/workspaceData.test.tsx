@@ -1,12 +1,12 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import { api, ApiError } from "../api/client";
-import type { CoordinationSummary, Page, Project, ProjectOverview, StreamMessage, Task, WorkspaceSnapshot } from "../api/types";
+import type { Approval, CoordinationSummary, Page, Project, ProjectOverview, StreamMessage, Task, WorkspaceSnapshot } from "../api/types";
 import { loadAllPages, useCollection } from "../hooks/useCollection";
 import { STREAM_EVENT, STREAM_REFRESH_DELAY, StreamProvider, useStream } from "../stream/StreamContext";
-import { loadPortfolio, loadWorkspace, portfolioSignals, projectRegion, sourceCoverageCurrent, SOURCE_CURRENT_WINDOW_MS } from "../workspace/data";
+import { loadPortfolio, loadWorkspace, portfolioSignals, projectRegion, sourceCoverageCurrent, SOURCE_CURRENT_WINDOW_MS, taskWaveId, waveRollups } from "../workspace/data";
 import { useWorkspace } from "../workspace/useWorkspace";
-import { authenticatedSession, task } from "./fixtures";
+import { approval, authenticatedSession, task } from "./fixtures";
 
 const auth = vi.hoisted((): { projectId: string | null; session: unknown } => ({ projectId: "project_alpha", session: null }));
 vi.mock("../auth/AuthContext", () => ({ useAuth: () => auth }));
@@ -445,5 +445,52 @@ describe("project-scoped stream lifecycle", () => {
     const lastEvent = listener.mock.calls.at(-1)?.[0] as CustomEvent<StreamMessage>;
     expect(lastEvent.detail).toMatchObject({ type: "authorization_denied", project_id: "project_alpha" });
     window.removeEventListener(STREAM_EVENT, listener);
+  });
+});
+
+describe("wave and hard-gate rollups", () => {
+  const waveTask = (id: string, overrides: Partial<Task>): Task => ({ ...task, id, title: id, ...overrides });
+  const pending = (id: string, overrides: Partial<Approval>): Approval => ({ ...approval, id, status: "pending", kind: "gate", context: undefined, ...overrides });
+
+  it("groups only recorded waves, counts lanes and accepted gates, and orders by latest update", () => {
+    const rollups = waveRollups([
+      waveTask("older_gate", { wave_id: "wave-2", gate: true, status: "archived", updated_at: "2026-07-26T09:00:00Z" }),
+      waveTask("api_gate", { wave_id: "wave-3", gate: true, status: "working", updated_at: "2026-07-27T10:00:00Z" }),
+      waveTask("ui_lane", { wave_id: " wave-3 ", status: "review", updated_at: "2026-07-27T13:00:00Z" }),
+      waveTask("docs_lane", { wave_id: "wave-3", status: "blocked", updated_at: "2026-07-27T11:00:00Z" }),
+      waveTask("done_gate", { wave_id: "wave-3", gate: true, status: "completed", updated_at: "2026-07-27T09:00:00Z" }),
+      waveTask("loose", { wave_id: "   " }),
+      waveTask("unwaved", {}),
+    ], []);
+    expect(rollups.map((wave) => wave.waveId)).toEqual(["wave-3", "wave-2"]);
+    const [current, previous] = rollups;
+    expect(current).toMatchObject({
+      updatedAt: "2026-07-27T13:00:00Z",
+      counts: { working: 1, review: 1, blocked: 1, completed: 1, total: 4 },
+      gatesComplete: 1,
+      pendingApprovals: [],
+    });
+    expect(current!.gates.map((gate) => gate.id)).toEqual(["api_gate", "done_gate"]);
+    expect(previous).toMatchObject({ counts: { completed: 1, total: 1 }, gatesComplete: 1 });
+    expect(taskWaveId({ wave_id: "  " })).toBeNull();
+    expect(taskWaveId({})).toBeNull();
+    expect(waveRollups([waveTask("unwaved", {})], [])).toEqual([]);
+  });
+
+  it("binds only pending task approvals inside the wave plus pending project gates", () => {
+    const tasks = [
+      waveTask("gate_a", { wave_id: "wave-a", gate: true }),
+      waveTask("gate_b", { wave_id: "wave-b", gate: true, updated_at: "2026-07-26T12:00:00Z" }),
+      waveTask("outside", {}),
+    ];
+    const rollups = waveRollups(tasks, [
+      pending("task_a", { resource_type: "task", resource_id: "gate_a" }),
+      pending("task_outside", { resource_type: "task", resource_id: "outside" }),
+      pending("project_go", { resource_type: "project", resource_id: "project_alpha" }),
+      pending("run_cancel", { resource_type: "run", resource_id: "gate_a" }),
+      { ...pending("decided", { resource_type: "task", resource_id: "gate_b" }), status: "approved" },
+    ]);
+    expect(rollups.find((wave) => wave.waveId === "wave-a")?.pendingApprovals.map((item) => item.id)).toEqual(["task_a", "project_go"]);
+    expect(rollups.find((wave) => wave.waveId === "wave-b")?.pendingApprovals.map((item) => item.id)).toEqual(["project_go"]);
   });
 });
