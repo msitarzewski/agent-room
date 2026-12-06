@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/auth/session", s.session)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.HandleFunc("GET /api/v1/projects", s.projects)
+	mux.HandleFunc("GET /api/v1/portfolio/activity", s.portfolioActivity)
 	mux.HandleFunc("GET /api/v1/overview", s.overview)
 	mux.HandleFunc("GET /api/v1/workspace", s.workspace)
 	mux.HandleFunc("GET /api/v1/brief", s.brief)
@@ -357,6 +358,67 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": projects})
+}
+
+func parsePortfolioActivityWindow(raw string, now time.Time) (time.Time, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "7d":
+		return now.UTC().Add(-7 * 24 * time.Hour), nil
+	case "24h":
+		return now.UTC().Add(-24 * time.Hour), nil
+	case "30d":
+		return now.UTC().Add(-30 * 24 * time.Hour), nil
+	default:
+		return time.Time{}, app.Invalid("window must be 24h, 7d, or 30d")
+	}
+}
+
+func (s *Server) portfolioActivity(w http.ResponseWriter, r *http.Request) {
+	params := r.URL.Query()
+	since, err := parsePortfolioActivityWindow(params.Get("window"), time.Now())
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	query := app.PortfolioActivityQuery{Since: since}
+	if raw := params.Get("cursor"); raw != "" {
+		cursor, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || cursor < 1 {
+			writeProblem(w, app.Invalid("cursor must be a positive integer"))
+			return
+		}
+		query.Cursor = cursor
+	}
+	if raw := params.Get("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 {
+			writeProblem(w, app.Invalid("limit must be a positive integer"))
+			return
+		}
+		query.Limit = limit
+	}
+	user := currentSession(r).User
+	projects, err := s.auth.Projects(r.Context(), user)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	actors := make(map[string]app.Actor, len(projects))
+	for _, project := range projects {
+		id, _ := project["id"].(string)
+		caps, _ := project["capabilities"].([]string)
+		capSet := make(map[string]struct{}, len(caps))
+		for _, capability := range caps {
+			capSet[capability] = struct{}{}
+		}
+		actors[id] = app.Actor{Human: true, ID: user.ID, Capabilities: capSet}
+	}
+	page, err := s.service.PortfolioActivity(r.Context(), actors, query)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) list(kind domain.ResourceType) http.Handler {

@@ -1,6 +1,6 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
-import type { Claim, CoordinationRequest, Task } from "../api/types";
+import type { Claim, CoordinationRequest, PortfolioActivityItem, PortfolioActivityWindow, Task } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { ActionFeedback, RelativeTime, SourceFreshness, StatusPill, hasCapability } from "../components/Common";
 import { useStream } from "../stream/StreamContext";
@@ -41,6 +41,25 @@ function replaceAddress(path: string) {
   window.history.replaceState({}, "", path);
 }
 
+const ACTIVITY_WINDOWS: { value: PortfolioActivityWindow; label: string }[] = [
+  { value: "24h", label: "24h" },
+  { value: "7d", label: "7d" },
+  { value: "30d", label: "30d" },
+];
+
+function activityKindLabel(item: PortfolioActivityItem): string {
+  if (item.type === "evidence.created") return item.kind ? `evidence · ${item.kind}` : "evidence";
+  if (item.type === "chat_message.created") return "chat";
+  if (item.type === "task.transitioned") return item.status ? `task → ${item.status}` : "task transition";
+  if (item.type === "task.created") return "task created";
+  if (item.type === "task.claimed") return "task claimed";
+  if (item.type === "task.observed") return "source task";
+  if (item.type.startsWith("coordination_request.")) return item.kind ? `request · ${item.kind}` : "request";
+  if (item.type.startsWith("approval.")) return "approval";
+  if (item.type.startsWith("claim.")) return "review";
+  return item.type.replace(/[._]/g, " ");
+}
+
 export interface WorkspacePageProps {
   mode?: "portfolio" | "project";
   navigate?: (to: string, replace?: boolean) => void;
@@ -67,6 +86,12 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
   const selected = focusedProject ? resources?.tasks.find((task) => task.id === taskId) : null;
   const [directory, setDirectory] = useState<Record<string, PortfolioEntry>>({});
   const [directoryError, setDirectoryError] = useState<string | null>(null);
+  const [activityWindow, setActivityWindow] = useState<PortfolioActivityWindow>("7d");
+  const [activity, setActivity] = useState<PortfolioActivityItem[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  const activityWindowRef = useRef<PortfolioActivityWindow>(activityWindow);
+  const activityControllerRef = useRef<AbortController | null>(null);
   const [region, setRegion] = useState<PortfolioRegion | null>(null);
   const [regionPage, setRegionPage] = useState(0);
   const [now, setNow] = useState(Date.now);
@@ -113,12 +138,34 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
     return () => window.clearInterval(timer);
   }, []);
 
+  const loadActivity = useCallback((windowValue: PortfolioActivityWindow, initial: boolean) => {
+    activityControllerRef.current?.abort();
+    const request = new AbortController();
+    activityControllerRef.current = request;
+    if (initial) setActivityLoading(true);
+    void api.portfolioActivity(windowValue, 24, request.signal).then((page) => {
+      if (!request.signal.aborted) {
+        setActivity(page.items);
+        setActivityError(null);
+        setActivityLoading(false);
+      }
+    }).catch((caught: unknown) => {
+      if (!request.signal.aborted) {
+        setActivityError(caught instanceof Error ? caught.message : "Recent activity is unavailable.");
+        setActivityLoading(false);
+      }
+    });
+  }, []);
+
   useEffect(() => {
     const targets = isPortfolio ? projects : (focusedProject ? [focusedProject] : []);
     if (!targets.length) {
       if (isPortfolio) {
         setDirectory({});
         setDirectoryError(null);
+        setActivity([]);
+        setActivityError(null);
+        setActivityLoading(false);
       }
       return;
     }
@@ -135,11 +182,25 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
       }).catch((caught: unknown) => {
         if (!request.signal.aborted) setDirectoryError(caught instanceof Error ? caught.message : "Project summaries are unavailable.");
       });
+      if (isPortfolio) {
+        loadActivity(activityWindowRef.current, false);
+      }
     };
     refresh();
     const interval = window.setInterval(refresh, 60_000);
-    return () => { controller.abort(); window.clearInterval(interval); };
-  }, [isPortfolio, projects, focusedProject]);
+    return () => {
+      controller.abort();
+      activityControllerRef.current?.abort();
+      window.clearInterval(interval);
+    };
+  }, [isPortfolio, projects, focusedProject, loadActivity]);
+
+  useEffect(() => {
+    activityWindowRef.current = activityWindow;
+    if (!isPortfolio || projects.length === 0) return;
+    loadActivity(activityWindow, true);
+    return () => { activityControllerRef.current?.abort(); };
+  }, [activityWindow, isPortfolio, projects.length, loadActivity]);
 
   useEffect(() => {
     if (previousMode.current !== isPortfolio) {
@@ -167,7 +228,9 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
     if (!initialized.current) {
       initialized.current = true;
       if (!isPortfolio && explicitProject && explicitProject.id !== projectId) {
+        previousProject.current = explicitProject.id;
         setProjectId(explicitProject.id);
+        return;
       }
     } else if (!isPortfolio && previousProject.current !== projectId && projectId) {
       setFocusId(projectId);
@@ -280,6 +343,7 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
   const inspectSignal = (signal: PortfolioSignal) => {
     if (!projects.some((project) => project.id === signal.project_id)) return;
     pendingTransition.current = true;
+    previousProject.current = signal.project_id;
     setProjectId(signal.project_id);
     setFocusId(signal.project_id);
     setQuery("");
@@ -296,6 +360,28 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
       setRequestId(null);
       setTaskId(null);
       goTo(workspacePath(signal.project_id, null));
+    }
+  };
+
+  const inspectActivity = (item: PortfolioActivityItem) => {
+    if (!projects.some((project) => project.id === item.project_id)) return;
+    pendingTransition.current = true;
+    previousProject.current = item.project_id;
+    setProjectId(item.project_id);
+    setFocusId(item.project_id);
+    setQuery("");
+    if (item.subject_type === "coordination_request") {
+      setRequestId(item.subject_id);
+      setTaskId(null);
+      goTo(workspacePath(item.project_id, null));
+    } else if (item.task_id) {
+      setRequestId(null);
+      setTaskId(item.task_id);
+      goTo(workspacePath(item.project_id, item.task_id));
+    } else {
+      setRequestId(null);
+      setTaskId(null);
+      goTo(workspacePath(item.project_id, null));
     }
   };
 
@@ -356,6 +442,52 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
             <strong>{hasPortfolioSummaries ? totalAttention : "—"}</strong>
             <small>{hasPortfolioSummaries ? `${totalEscalations} human escalations · ${totalApprovals} approvals` : "Reading summaries…"}</small>
           </article>
+        </section>
+      ) : null}
+
+      {isPortfolio ? (
+        <section className="portfolio-activity" aria-labelledby="portfolio-activity-heading">
+          <div className="portfolio-activity__header">
+            <div>
+              <p className="eyebrow">Cross-project progress</p>
+              <h2 id="portfolio-activity-heading">What landed <span>{activity.length}</span></h2>
+            </div>
+            <div className="portfolio-activity__windows" role="group" aria-label="Activity time window">
+              {ACTIVITY_WINDOWS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={activityWindow === option.value}
+                  onClick={() => setActivityWindow(option.value)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {activityError ? <p className="observatory-warning" role="status">{activityError}</p> : null}
+          {activityLoading && activity.length === 0 ? <p className="observatory-muted" role="status">Reading recent activity…</p> : null}
+          {!activityLoading && !activityError && activity.length === 0 ? (
+            <p className="observatory-muted">No progress updates recorded in the last {activityWindow}.</p>
+          ) : null}
+          {activity.length > 0 ? (
+            <div className="portfolio-activity__list" role="list">
+              {activity.map((item) => (
+                <article key={`${item.project_id}:${item.cursor}`} className="portfolio-activity__item" role="listitem">
+                  <button type="button" onClick={() => inspectActivity(item)}>
+                    <div className="portfolio-activity__meta">
+                      <span className="portfolio-activity__project">{item.project_name}</span>
+                      <span>{activityKindLabel(item)}</span>
+                      <span>{item.actor_id}</span>
+                      <RelativeTime value={item.occurred_at} />
+                    </div>
+                    <strong>{item.title || item.summary || activityKindLabel(item)}</strong>
+                    {item.title && item.summary ? <p>{item.summary}</p> : null}
+                  </button>
+                </article>
+              ))}
+            </div>
+          ) : null}
         </section>
       ) : null}
 

@@ -46,6 +46,39 @@ type EventPage struct {
 	EventTypes []string       `json:"event_types,omitzero"`
 }
 
+type PortfolioActivityQuery struct {
+	Since  time.Time
+	Cursor int64
+	Limit  int
+}
+
+type PortfolioActivityItem struct {
+	ID          string              `json:"id"`
+	Cursor      int64               `json:"cursor"`
+	ProjectID   string              `json:"project_id"`
+	ProjectName string              `json:"project_name"`
+	Type        string              `json:"type"`
+	SubjectType domain.ResourceType `json:"subject_type"`
+	SubjectID   string              `json:"subject_id"`
+	ActorID     string              `json:"actor_id"`
+	OccurredAt  time.Time           `json:"occurred_at"`
+	Title       string              `json:"title,omitempty"`
+	Summary     string              `json:"summary,omitempty"`
+	Kind        string              `json:"kind,omitempty"`
+	Status      string              `json:"status,omitempty"`
+	TaskID      string              `json:"task_id,omitempty"`
+}
+
+type PortfolioActivityPage struct {
+	Items      []PortfolioActivityItem `json:"items"`
+	NextCursor int64                   `json:"next_cursor,omitempty"`
+	Since      time.Time               `json:"since"`
+}
+
+type PortfolioActivityRepository interface {
+	PortfolioEvents(ctx context.Context, actors map[string]Actor, query PortfolioActivityQuery) ([]domain.Event, map[string]string, int64, error)
+}
+
 // WorkspaceSnapshot is a complete project projection and its event watermark,
 // read from the same database snapshot. The resource arrays are always present.
 type WorkspaceSnapshot struct {

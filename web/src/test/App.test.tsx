@@ -5,7 +5,7 @@ import { vi } from "vitest";
 import { App } from "../App";
 import { AuthProvider, safeLoginReturnTo } from "../auth/AuthContext";
 import { api } from "../api/client";
-import type { Project, ProjectBrief, SemanticEvent } from "../api/types";
+import type { PortfolioActivityItem, Project, ProjectBrief, SemanticEvent } from "../api/types";
 import { STREAM_REFRESH_DELAY } from "../stream/StreamContext";
 import {
   artifact,
@@ -32,6 +32,7 @@ interface FetchOptions {
   brief?: ProjectBrief;
   projects?: Project[];
   events?: SemanticEvent[];
+  portfolioActivity?: PortfolioActivityItem[];
 }
 
 interface ControlledSocket {
@@ -73,6 +74,12 @@ function mockApi(options: FetchOptions = {}) {
     }
     if (url.pathname === "/api/v1/projects" && options.projects) {
       return Promise.resolve(Response.json({ items: options.projects }));
+    }
+    if (url.pathname === "/api/v1/portfolio/activity") {
+      return Promise.resolve(Response.json({
+        items: options.empty ? [] : (options.portfolioActivity ?? []),
+        since: semanticEvent.occurred_at,
+      }));
     }
     if (url.pathname === "/api/v1/events") {
       const query = url.searchParams.get("q")?.toLowerCase() ?? "";
@@ -921,5 +928,51 @@ describe("Agent Room application", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "Refresh" }));
     expect(await screen.findByRole("heading", { name: "The work continues. The room remembers." })).toBeInTheDocument();
     expect(screen.queryByText("Access denied")).not.toBeInTheDocument();
+  });
+
+  it("groups recently active projects first in the selector and navigates from the What landed portfolio feed", async () => {
+    const user = userEvent.setup();
+    const recentIso = new Date().toISOString();
+    const oldIso = "2025-01-01T00:00:00Z";
+    const projectList: Project[] = [
+      { id: "project_alpha", name: "Alpha Quiet", version: 1, updated_at: oldIso, capabilities: ["*"] },
+      { id: "project_beta", name: "Beta Active", version: 1, updated_at: oldIso, last_activity_at: recentIso, capabilities: ["*"] },
+    ];
+    const activityItems: PortfolioActivityItem[] = [
+      {
+        id: "ev-act-1",
+        cursor: 99,
+        project_id: "project_beta",
+        project_name: "Beta Active",
+        type: "evidence.created",
+        subject_type: "evidence",
+        subject_id: "evidence-1",
+        actor_id: "agent_codex",
+        occurred_at: recentIso,
+        kind: "acceptance",
+        summary: "Signed build passed all native checks",
+        task_id: "task-7",
+      },
+    ];
+    const { calls } = await renderPath("/portfolio", { projects: projectList, portfolioActivity: activityItems });
+
+    expect(await screen.findByRole("heading", { name: /What landed/i })).toBeInTheDocument();
+    expect(await screen.findByText("Signed build passed all native checks")).toBeInTheDocument();
+
+    const select = screen.getByLabelText("Project");
+    const groups = Array.from(select.querySelectorAll("optgroup")).map((group) => group.label);
+    expect(groups).toEqual(["Active recently", "All projects"]);
+    const activeOptions = Array.from(select.querySelectorAll('optgroup[label="Active recently"] option')).map((opt) => opt.textContent);
+    expect(activeOptions).toEqual(["Beta Active"]);
+
+    await user.click(screen.getByRole("button", { name: "24h" }));
+    await waitFor(() => {
+      expect(calls.some((call) => call.url === "/api/v1/portfolio/activity" && call.params.get("window") === "24h")).toBe(true);
+    });
+
+    await user.click(screen.getByRole("button", { name: /Signed build passed all native checks/i }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Beta Active" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/workspace");
+    expect(window.location.search).toBe("?project=project_beta&task=task-7");
   });
 });

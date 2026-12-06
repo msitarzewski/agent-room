@@ -159,6 +159,12 @@ type mcpTimelineOutput struct {
 	EventTypes []string `json:"event_types,omitempty"`
 }
 
+type mcpPortfolioActivityInput struct {
+	Window string `json:"window,omitempty" jsonschema:"time window to scan: 24h, 7d (default), or 30d"`
+	Cursor int64  `json:"cursor,omitempty" jsonschema:"optional positive cursor for paging older activity"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"maximum number of activity items to return, from 1 to 200"`
+}
+
 type mcpMapOutput struct {
 	Data map[string]any `json:"data"`
 }
@@ -402,7 +408,7 @@ func (s *Server) mcpHandler() http.Handler {
 				output, err := mcpMutationResult(result, err)
 				return nil, output, err
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "transition_task", Description: "Request an allowed, version-checked task transition."},
+		mcp.AddTool(server, &mcp.Tool{Name: "transition_task", Description: "Request an allowed, version-checked task transition. Move claimed tasks to 'working' while active so progress is visible across the portfolio (completed and archived require human acceptance)."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpTaskTransitionInput) (*mcp.CallToolResult, mcpMutationOutput, error) {
 				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
@@ -456,7 +462,7 @@ func (s *Server) mcpHandler() http.Handler {
 				output, err := mcpMutationResult(result, err)
 				return nil, output, err
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "post_evidence", Description: "Attach provenance-rich evidence to a task or run."},
+		mcp.AddTool(server, &mcp.Tool{Name: "post_evidence", Description: "Attach provenance-rich evidence or a progress milestone to a project, task, or run. Surfaced in the cross-project portfolio activity feed."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpEvidenceInput) (*mcp.CallToolResult, mcpMutationOutput, error) {
 				if !actor.Can("evidence:write") && !actor.Can("resource:write") {
 					return nil, mcpMutationOutput{}, app.ErrDenied
@@ -474,7 +480,7 @@ func (s *Server) mcpHandler() http.Handler {
 				output, err := mcpMutationResult(result, err)
 				return nil, output, err
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "claim_task", Description: "Claim ownership of a task for the authenticated agent identity."},
+		mcp.AddTool(server, &mcp.Tool{Name: "claim_task", Description: "Claim ownership of a task for the authenticated agent identity. Follow with transition_task(status='working'), post_evidence for milestones, and request_review when ready."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpClaimInput) (*mcp.CallToolResult, mcpMutationOutput, error) {
 				if !actor.Can("task:claim") {
 					return nil, mcpMutationOutput{}, app.ErrDenied
@@ -487,7 +493,7 @@ func (s *Server) mcpHandler() http.Handler {
 				output, err := mcpMutationResult(result, err)
 				return nil, output, err
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "request_review", Description: "Move owned work to review through a version-checked task transition."},
+		mcp.AddTool(server, &mcp.Tool{Name: "request_review", Description: "Move owned working work to review through a version-checked task transition once evidence is posted."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpReviewInput) (*mcp.CallToolResult, mcpMutationOutput, error) {
 				if !actor.Can("task:review") {
 					return nil, mcpMutationOutput{}, app.ErrDenied
@@ -597,6 +603,35 @@ func (s *Server) mcpHandler() http.Handler {
 					items = append(items, decoded)
 				}
 				return nil, mcpTimelineOutput{Items: items, NextCursor: page.NextCursor, EventTypes: page.EventTypes}, nil
+			})
+		mcp.AddTool(server, &mcp.Tool{Name: "list_portfolio_activity", Description: "List recent non-heartbeat progress events (tasks, evidence, chat, reviews, approvals, coordination) newest-first across all authorized projects."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpPortfolioActivityInput) (*mcp.CallToolResult, app.PortfolioActivityPage, error) {
+				since, err := parsePortfolioActivityWindow(input.Window, time.Now())
+				if err != nil {
+					return nil, app.PortfolioActivityPage{}, err
+				}
+				actors := make(map[string]app.Actor)
+				if s.auth != nil {
+					projects, err := s.auth.ProjectsForService(ctx, identity)
+					if err != nil {
+						return nil, app.PortfolioActivityPage{}, err
+					}
+					for _, project := range projects {
+						if id, _ := project["id"].(string); id != "" {
+							actors[id] = actor
+						}
+					}
+				} else {
+					for id := range allowedProjects {
+						actors[id] = actor
+					}
+				}
+				page, err := s.service.PortfolioActivity(ctx, actors, app.PortfolioActivityQuery{
+					Since:  since,
+					Cursor: input.Cursor,
+					Limit:  input.Limit,
+				})
+				return nil, page, err
 			})
 		return server
 	}, &mcp.StreamableHTTPOptions{Stateless: true, SessionTimeout: 30 * time.Minute})

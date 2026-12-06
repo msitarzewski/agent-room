@@ -100,6 +100,7 @@ beforeEach(() => {
   harness.sceneProps = null;
   vi.mocked(useWorkspace).mockClear();
   vi.mocked(loadPortfolio).mockReset().mockResolvedValue(Object.fromEntries(projects.map((project) => [project.id, portfolioEntry(project)])));
+  vi.spyOn(api, "portfolioActivity").mockResolvedValue({ items: [] });
   window.history.replaceState({}, "", "/workspace");
 });
 

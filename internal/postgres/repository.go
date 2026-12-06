@@ -701,6 +701,90 @@ func (r *Repository) Events(ctx context.Context, projectID string, actor app.Act
 	return page, err
 }
 
+func (r *Repository) PortfolioEvents(ctx context.Context, actors map[string]app.Actor, query app.PortfolioActivityQuery) ([]domain.Event, map[string]string, int64, error) {
+	projectIDs := make([]string, 0, len(actors))
+	for projectID := range actors {
+		projectIDs = append(projectIDs, projectID)
+	}
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var pivotTime time.Time
+	cursor := query.Cursor
+	if cursor != 0 {
+		var pivot domain.Event
+		err := tx.QueryRow(ctx, `SELECT project_id, occurred_at, subject_type, CASE WHEN subject_type='coordination_request' THEN payload END
+			FROM events
+			WHERE cursor=$1 AND project_id = ANY($2::text[])
+				AND event_type NOT IN ('project.observed','agent.observed','session.observed')`, cursor, projectIDs).
+			Scan(&pivot.ProjectID, &pivot.OccurredAt, &pivot.SubjectType, &pivot.Payload)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !app.CoordinationEventVisible(actors[pivot.ProjectID], pivot)) {
+			return nil, nil, 0, app.Invalid("invalid activity cursor")
+		}
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		pivotTime = pivot.OccurredAt
+	}
+
+	items := make([]domain.Event, 0, query.Limit)
+	names := make(map[string]string)
+	fetchLimit := query.Limit + 1
+	for {
+		args := []any{projectIDs, query.Since, fetchLimit}
+		predicate := "e.project_id = ANY($1::text[]) AND e.event_type NOT IN ('project.observed','agent.observed','session.observed') AND e.occurred_at >= $2"
+		if cursor != 0 {
+			args = append(args, pivotTime, cursor)
+			predicate += " AND (e.occurred_at, e.cursor) < ($4, $5)"
+		}
+		rows, err := tx.Query(ctx, `SELECT e.cursor,e.id,e.project_id,p.name,e.event_type,e.subject_type,e.subject_id,e.actor_id,
+			COALESCE(e.command_id,''),COALESCE(e.correlation_id,''),COALESCE(e.causation_id,''),e.occurred_at,e.schema_version,
+			COALESCE(e.source_system,''),COALESCE(e.source_event_id,''),COALESCE(e.source_sequence,0),e.payload
+			FROM events e JOIN projects p ON p.id=e.project_id
+			WHERE `+predicate+` ORDER BY e.occurred_at DESC, e.cursor DESC LIMIT $3`, args...)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		var batch []domain.Event
+		for rows.Next() {
+			var event domain.Event
+			var projectName string
+			if err := rows.Scan(&event.Cursor, &event.ID, &event.ProjectID, &projectName, &event.Type, &event.SubjectType, &event.SubjectID,
+				&event.ActorID, &event.CommandID, &event.CorrelationID, &event.CausationID, &event.OccurredAt, &event.SchemaVersion,
+				&event.SourceSystem, &event.SourceEventID, &event.SourceSequence, &event.Payload); err != nil {
+				rows.Close()
+				return nil, nil, 0, err
+			}
+			names[event.ProjectID] = projectName
+			batch = append(batch, event)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, nil, 0, err
+		}
+		rows.Close()
+
+		for _, event := range batch {
+			if !app.CoordinationEventVisible(actors[event.ProjectID], event) {
+				continue
+			}
+			if len(items) == query.Limit {
+				return items, names, items[len(items)-1].Cursor, nil
+			}
+			items = append(items, event)
+		}
+		if len(batch) < fetchLimit {
+			return items, names, 0, nil
+		}
+		last := batch[len(batch)-1]
+		cursor, pivotTime = last.Cursor, last.OccurredAt
+		fetchLimit = max(fetchLimit, 101)
+	}
+}
+
 func readEventBatch(ctx context.Context, db sqlcgen.DBTX, projectID string, query app.EventQuery, pivotTime time.Time) (app.EventPage, error) {
 	args := []any{projectID, query.Cursor, query.Limit + 1}
 	bind := func(value any) string {

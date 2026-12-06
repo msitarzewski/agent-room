@@ -1234,3 +1234,87 @@ func TestIngestExtendedRuntimesAndLineageValidation(t *testing.T) {
 		t.Fatal("control character in parent_session_id accepted")
 	}
 }
+
+type portfolioMemoryRepository struct {
+	*memoryRepository
+	names      map[string]string
+	nextCursor int64
+	err        error
+	lastActors map[string]Actor
+	lastQuery  PortfolioActivityQuery
+}
+
+func (r *portfolioMemoryRepository) PortfolioEvents(_ context.Context, actors map[string]Actor, query PortfolioActivityQuery) ([]domain.Event, map[string]string, int64, error) {
+	r.lastActors = actors
+	r.lastQuery = query
+	if r.err != nil {
+		return nil, nil, 0, r.err
+	}
+	return r.events, r.names, r.nextCursor, nil
+}
+
+func TestPortfolioActivity(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+
+	plain := NewService(newMemoryRepository(), nil)
+	plain.clock = testClock{now: now}
+	if _, err := plain.PortfolioActivity(ctx, map[string]Actor{"p1": actor("u1", "event:read")}, PortfolioActivityQuery{Cursor: -1}); err == nil {
+		t.Fatal("expected invalid negative cursor error")
+	}
+	emptyPage, err := plain.PortfolioActivity(ctx, map[string]Actor{"p1": actor("u1", "overview:read")}, PortfolioActivityQuery{})
+	if err != nil || len(emptyPage.Items) != 0 {
+		t.Fatalf("expected empty page for unreadable projects, got %+v err=%v", emptyPage, err)
+	}
+	if _, err := plain.PortfolioActivity(ctx, map[string]Actor{"p1": actor("u1", "event:read")}, PortfolioActivityQuery{}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("expected ErrUnsupported, got %v", err)
+	}
+
+	repo := &portfolioMemoryRepository{
+		memoryRepository: newMemoryRepository(),
+		names:            map[string]string{"p1": "Alpha"},
+		nextCursor:       41,
+	}
+	longTitle := strings.Repeat("A", 180)
+	longSummary := strings.Repeat("B", 310)
+	evPayload, _ := json.Marshal(map[string]any{
+		"resource": map[string]any{
+			"kind": "acceptance", "summary": "  " + longSummary + "\n", "task_id": "t-9", "status": "working",
+		},
+	})
+	obsPayload, _ := json.Marshal(map[string]any{
+		"title": longTitle, "description": "Observed from source", "status": "open",
+	})
+	repo.events = []domain.Event{
+		{ID: "e1", Cursor: 42, ProjectID: "p1", Type: "evidence.created", SubjectType: domain.ResourceEvidence, SubjectID: "ev-1", ActorID: "agent_codex", OccurredAt: now, Payload: evPayload},
+		{ID: "e2", Cursor: 41, ProjectID: "p2", Type: "task.observed", SubjectType: domain.ResourceTask, SubjectID: "t-2", ActorID: "source:sentry", OccurredAt: now.Add(-time.Minute), Payload: obsPayload},
+	}
+	service := NewService(repo, nil)
+	service.clock = testClock{now: now}
+	page, err := service.PortfolioActivity(ctx, map[string]Actor{
+		"p1":     actor("u1", "event:read"),
+		"p2":     actor("u1", "resource:read"),
+		"denied": actor("u1", "overview:read"),
+	}, PortfolioActivityQuery{Limit: 500})
+	if err != nil {
+		t.Fatalf("PortfolioActivity failed: %v", err)
+	}
+	if len(repo.lastActors) != 2 || repo.lastQuery.Limit != 200 || !repo.lastQuery.Since.Equal(now.Add(-7*24*time.Hour)) {
+		t.Fatalf("unexpected query normalization: actors=%d query=%+v", len(repo.lastActors), repo.lastQuery)
+	}
+	if page.NextCursor != 41 || len(page.Items) != 2 {
+		t.Fatalf("unexpected page: %+v", page)
+	}
+	if page.Items[0].ProjectName != "Alpha" || page.Items[0].Kind != "acceptance" || page.Items[0].TaskID != "t-9" || len([]rune(page.Items[0].Summary)) != 280 || !strings.HasSuffix(page.Items[0].Summary, "…") {
+		t.Fatalf("unexpected evidence activity item: %+v", page.Items[0])
+	}
+	if page.Items[1].ProjectName != "p2" || page.Items[1].TaskID != "t-2" || len([]rune(page.Items[1].Title)) != 160 || !strings.HasSuffix(page.Items[1].Title, "…") {
+		t.Fatalf("unexpected observed task item: %+v", page.Items[1])
+	}
+
+	repo.err = errors.New("boom")
+	if _, err := service.PortfolioActivity(ctx, map[string]Actor{"p1": actor("u1", "event:read")}, PortfolioActivityQuery{}); err == nil {
+		t.Fatal("expected repo error propagation")
+	}
+}

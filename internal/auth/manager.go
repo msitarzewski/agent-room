@@ -234,13 +234,29 @@ func (m *Manager) ActorForProject(ctx context.Context, user User, projectID stri
 }
 
 func (m *Manager) Projects(ctx context.Context, user User) ([]map[string]any, error) {
-	query := `SELECT p.id,p.name,p.version,p.updated_at,p.fleet_access_enabled,m.capabilities
+	query := `SELECT p.id,p.name,p.version,p.updated_at,p.fleet_access_enabled,la.occurred_at,m.capabilities
 		FROM projects p JOIN project_memberships m ON m.project_id=p.id
+		LEFT JOIN LATERAL (
+			SELECT e.occurred_at FROM events e
+			WHERE e.project_id=p.id
+				AND e.event_type NOT IN ('project.observed','agent.observed','session.observed')
+				AND e.subject_type <> 'coordination_request'
+			ORDER BY e.occurred_at DESC LIMIT 1
+		) la ON true
 		WHERE m.user_id=$1 ORDER BY p.name,p.id`
 	args := []any{user.ID}
 	for _, capability := range user.Capabilities {
 		if capability == "project:all" {
-			query = `SELECT id,name,version,updated_at,fleet_access_enabled,$1::text[] FROM projects ORDER BY name,id`
+			query = `SELECT p.id,p.name,p.version,p.updated_at,p.fleet_access_enabled,la.occurred_at,$1::text[]
+				FROM projects p
+				LEFT JOIN LATERAL (
+					SELECT e.occurred_at FROM events e
+					WHERE e.project_id=p.id
+						AND e.event_type NOT IN ('project.observed','agent.observed','session.observed')
+						AND e.subject_type <> 'coordination_request'
+					ORDER BY e.occurred_at DESC LIMIT 1
+				) la ON true
+				ORDER BY p.name,p.id`
 			args = []any{user.Capabilities}
 			break
 		}
@@ -256,14 +272,19 @@ func (m *Manager) Projects(ctx context.Context, user User) ([]map[string]any, er
 		var version int64
 		var updatedAt time.Time
 		var fleetAccess bool
+		var lastActivityAt *time.Time
 		var capabilities []string
-		if err := rows.Scan(&id, &name, &version, &updatedAt, &fleetAccess, &capabilities); err != nil {
+		if err := rows.Scan(&id, &name, &version, &updatedAt, &fleetAccess, &lastActivityAt, &capabilities); err != nil {
 			return nil, err
 		}
-		projects = append(projects, map[string]any{
+		item := map[string]any{
 			"id": id, "name": name, "version": version, "updated_at": updatedAt,
 			"fleet_access_enabled": fleetAccess, "capabilities": capabilities,
-		})
+		}
+		if lastActivityAt != nil {
+			item["last_activity_at"] = *lastActivityAt
+		}
+		projects = append(projects, item)
 	}
 	return projects, rows.Err()
 }
@@ -275,13 +296,18 @@ func scanProjectList(rows pgx.Rows) ([]map[string]any, error) {
 		var version int64
 		var updatedAt time.Time
 		var fleetAccess bool
-		if err := rows.Scan(&id, &name, &version, &updatedAt, &fleetAccess); err != nil {
+		var lastActivityAt *time.Time
+		if err := rows.Scan(&id, &name, &version, &updatedAt, &fleetAccess, &lastActivityAt); err != nil {
 			return nil, err
 		}
-		projects = append(projects, map[string]any{
+		item := map[string]any{
 			"id": id, "name": name, "version": version, "updated_at": updatedAt,
 			"fleet_access_enabled": fleetAccess,
-		})
+		}
+		if lastActivityAt != nil {
+			item["last_activity_at"] = *lastActivityAt
+		}
+		projects = append(projects, item)
 	}
 	return projects, rows.Err()
 }
@@ -290,7 +316,16 @@ func (m *Manager) ProjectsByIDs(ctx context.Context, ids []string) ([]map[string
 	if len(ids) == 0 {
 		return make([]map[string]any, 0), nil
 	}
-	rows, err := m.pool.Query(ctx, `SELECT id,name,version,updated_at,fleet_access_enabled FROM projects WHERE id = ANY($1::text[]) ORDER BY name,id`, ids)
+	rows, err := m.pool.Query(ctx, `SELECT p.id,p.name,p.version,p.updated_at,p.fleet_access_enabled,la.occurred_at
+		FROM projects p
+		LEFT JOIN LATERAL (
+			SELECT e.occurred_at FROM events e
+			WHERE e.project_id=p.id
+				AND e.event_type NOT IN ('project.observed','agent.observed','session.observed')
+				AND e.subject_type <> 'coordination_request'
+			ORDER BY e.occurred_at DESC LIMIT 1
+		) la ON true
+		WHERE p.id = ANY($1::text[]) ORDER BY p.name,p.id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -302,10 +337,17 @@ func (m *Manager) ProjectsForService(ctx context.Context, identity ServiceIdenti
 	if identity.ProjectScope != ProjectScopeAllExcept {
 		return m.ProjectsByIDs(ctx, identity.ProjectIDs)
 	}
-	rows, err := m.pool.Query(ctx, `SELECT id,name,version,updated_at,fleet_access_enabled
-		FROM projects
-		WHERE fleet_access_enabled=true AND NOT (id = ANY($1::text[]))
-		ORDER BY name,id`, nonNilSlice(identity.ExcludedProjectIDs))
+	rows, err := m.pool.Query(ctx, `SELECT p.id,p.name,p.version,p.updated_at,p.fleet_access_enabled,la.occurred_at
+		FROM projects p
+		LEFT JOIN LATERAL (
+			SELECT e.occurred_at FROM events e
+			WHERE e.project_id=p.id
+				AND e.event_type NOT IN ('project.observed','agent.observed','session.observed')
+				AND e.subject_type <> 'coordination_request'
+			ORDER BY e.occurred_at DESC LIMIT 1
+		) la ON true
+		WHERE p.fleet_access_enabled=true AND NOT (p.id = ANY($1::text[]))
+		ORDER BY p.name,p.id`, nonNilSlice(identity.ExcludedProjectIDs))
 	if err != nil {
 		return nil, err
 	}

@@ -13,7 +13,33 @@ export interface Project {
   name: string;
   version: number;
   updated_at: string;
+  last_activity_at?: string;
   capabilities: string[];
+}
+
+export type PortfolioActivityWindow = "24h" | "7d" | "30d";
+
+export interface PortfolioActivityItem {
+  id: Identifier;
+  cursor: number;
+  project_id: Identifier;
+  project_name: string;
+  type: string;
+  subject_type: string;
+  subject_id: Identifier;
+  actor_id: Identifier;
+  occurred_at: string;
+  title?: string;
+  summary?: string;
+  kind?: string;
+  status?: string;
+  task_id?: Identifier;
+}
+
+export interface PortfolioActivityPage {
+  items: PortfolioActivityItem[];
+  next_cursor?: number;
+  since?: string;
 }
 
 export interface SessionEnvelope {
