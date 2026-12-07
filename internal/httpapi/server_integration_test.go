@@ -902,11 +902,16 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 			if _, err := repository.EnsureProject(ctx, item.id, item.name); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := service.Create(ctx, setupActor, domain.ResourceTask, item.id, "activity-seed-"+item.id, domain.Task{
+				Base: domain.Base{ID: "activity-task"}, Title: item.name + " activity", Status: "ready", Priority: "normal", Dependencies: []string{},
+			}, "test"); err != nil {
+				t.Fatal(err)
+			}
 		}
 		multiToken, err := auth.CreateServiceToken(
 			ctx, repository.Pool(), "httpapi-multi-mcp", "Multi-project MCP agent", "agent:multi",
 			[]string{projectA, projectB},
-			[]string{"task:read", "task:write", "overview:read", "approval:read", "approval:request"},
+			[]string{"task:read", "task:write", "overview:read", "approval:read", "approval:request", "event:read"},
 			nil,
 		)
 		if err != nil {
@@ -914,6 +919,76 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 		}
 		headers := map[string]string{"Authorization": "Bearer " + multiToken}
 		mcpURL := adapter.URL + "/api/v1/mcp"
+
+		initialize := rawRequest(t, http.MethodPost, mcpURL, strings.NewReader(
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"integration","version":"1"}}}`,
+		), map[string]string{"Authorization": headers["Authorization"], "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}, nil)
+		initBody := readBody(initialize)
+		instructionsJSON, err := json.Marshal(mcpServerInstructions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if initialize.StatusCode != http.StatusOK || !strings.Contains(initBody, `"instructions":`+string(instructionsJSON)) ||
+			!strings.Contains(initBody, "send_chat_message") || !strings.Contains(initBody, "wave_id") {
+			t.Fatalf("MCP initialize status=%d missing narration instructions: %s", initialize.StatusCode, initBody)
+		}
+
+		for _, target := range []string{projectA, projectB} {
+			other := projectA
+			if target == projectA {
+				other = projectB
+			}
+			response := mcpCall(t, mcpURL, headers, 620, "list_portfolio_activity", `{"project_id":"`+target+`"}`)
+			body := readBody(response)
+			if response.StatusCode != http.StatusOK || strings.Contains(body, `"isError":true`) ||
+				!strings.Contains(body, `"project_id":"`+target+`"`) || strings.Contains(body, other) || strings.Contains(body, projectDenied) {
+				t.Fatalf("scoped MCP activity for %s status=%d body=%s", target, response.StatusCode, body)
+			}
+		}
+		allActivity := mcpCall(t, mcpURL, headers, 621, "list_portfolio_activity", `{}`)
+		if body := readBody(allActivity); allActivity.StatusCode != http.StatusOK || strings.Contains(body, `"isError":true`) ||
+			!strings.Contains(body, projectA) || !strings.Contains(body, projectB) || strings.Contains(body, projectDenied) {
+			t.Fatalf("unfiltered MCP activity status=%d body=%s", allActivity.StatusCode, body)
+		}
+		deniedActivity := mcpCall(t, mcpURL, headers, 622, "list_portfolio_activity", `{"project_id":"`+projectDenied+`"}`)
+		if body := readBody(deniedActivity); deniedActivity.StatusCode != http.StatusOK || !strings.Contains(body, `"isError":true`) || !strings.Contains(body, "operation denied") {
+			t.Fatalf("expected unauthorized activity denial: %s", body)
+		}
+
+		// A human with multiple memberships sees only the requested project.
+		if _, err := repository.Pool().Exec(ctx, `INSERT INTO user_accounts(id,username,display_name,capabilities) VALUES('activity-reader','activity-reader','Activity reader','{}')`); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{projectA, projectB} {
+			if _, err := repository.Pool().Exec(ctx, `INSERT INTO project_memberships(project_id,user_id,capabilities) VALUES($1,'activity-reader',ARRAY['event:read']::text[])`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, token, err := authManager.CreateSession(ctx, auth.User{ID: "activity-reader"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie := &http.Cookie{Name: auth.DevCookieName, Value: token}
+		activityURL := public.URL + "/api/v1/portfolio/activity"
+		scopedActivity := rawRequest(t, http.MethodGet, activityURL+"?project_id="+projectA, nil, nil, cookie)
+		if scopedActivity.StatusCode != http.StatusOK {
+			t.Fatalf("scoped HTTP activity status=%d body=%s", scopedActivity.StatusCode, readBody(scopedActivity))
+		}
+		var page app.PortfolioActivityPage
+		if err := json.NewDecoder(scopedActivity.Body).Decode(&page); err != nil {
+			t.Fatal(err)
+		}
+		_ = scopedActivity.Body.Close()
+		if len(page.Items) == 0 {
+			t.Fatal("expected activity for authorized project")
+		}
+		for _, item := range page.Items {
+			if item.ProjectID != projectA {
+				t.Fatalf("unexpected project in scoped HTTP activity: %s", item.ProjectID)
+			}
+		}
+		expectHTTPProblem(t, rawRequest(t, http.MethodGet, activityURL+"?project_id="+projectDenied, nil, nil, cookie), http.StatusForbidden, "capability_denied")
+		expectHTTPProblem(t, api(http.MethodGet, "/api/v1/portfolio/activity?project_id=missing-activity-project", nil, nil), http.StatusForbidden, "capability_denied")
 
 		projectsResp := mcpCall(t, mcpURL, headers, 601, "list_projects", `{}`)
 		if projectsResp.StatusCode != http.StatusOK {
@@ -995,7 +1070,7 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 		fleetCreated, err := auth.CreateFleetServiceTokenWithMetadata(
 			ctx, repository.Pool(), "httpapi-fleet-mcp", "Fleet MCP agent", "agent:fleet-mcp",
 			nil,
-			[]string{"project:create", "agent:read", "task:read", "task:write", "task:claim", "task:transition", "task:review", "coordination:read", "coordination:create", "overview:read"},
+			[]string{"project:create", "agent:read", "task:read", "task:write", "task:claim", "task:transition", "task:review", "coordination:read", "coordination:create", "overview:read", "event:read"},
 			nil,
 		)
 		if err != nil {
@@ -1063,6 +1138,10 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 		}
 
 		// Disabling fleet access on the project immediately removes it from list_projects and blocks access.
+		fleetActivity := readBody(mcpCall(t, mcpURL, headers, 712, "list_portfolio_activity", `{"project_id":"agent-choice-repo"}`))
+		if strings.Contains(fleetActivity, `"isError":true`) || !strings.Contains(fleetActivity, `"project_id":"agent-choice-repo"`) || strings.Contains(fleetActivity, projectID) {
+			t.Fatalf("unexpected scoped fleet activity: %s", fleetActivity)
+		}
 		if err := repository.SetProjectFleetAccess(ctx, "agent-choice-repo", false); err != nil {
 			t.Fatal(err)
 		}
@@ -1073,6 +1152,10 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 		afterDisableTask := readBody(mcpCall(t, mcpURL, headers, 706, "list_tasks", `{"project_id":"agent-choice-repo"}`))
 		if !strings.Contains(afterDisableTask, `"isError":true`) {
 			t.Fatalf("disabled project still accessible via fleet list_tasks: %s", afterDisableTask)
+		}
+		afterDisableActivity := readBody(mcpCall(t, mcpURL, headers, 713, "list_portfolio_activity", `{"project_id":"agent-choice-repo"}`))
+		if !strings.Contains(afterDisableActivity, `"isError":true`) || !strings.Contains(afterDisableActivity, "operation denied") {
+			t.Fatalf("disabled project still accessible via fleet activity: %s", afterDisableActivity)
 		}
 	})
 

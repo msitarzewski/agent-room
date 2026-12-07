@@ -404,14 +404,22 @@ func (s *Server) portfolioActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actors := make(map[string]app.Actor, len(projects))
+	projectID := params.Get("project_id")
 	for _, project := range projects {
 		id, _ := project["id"].(string)
+		if projectID != "" && id != projectID {
+			continue
+		}
 		caps, _ := project["capabilities"].([]string)
 		capSet := make(map[string]struct{}, len(caps))
 		for _, capability := range caps {
 			capSet[capability] = struct{}{}
 		}
 		actors[id] = app.Actor{Human: true, ID: user.ID, Capabilities: capSet}
+	}
+	if projectID != "" && len(actors) == 0 {
+		writeProblem(w, app.ErrDenied)
+		return
 	}
 	page, err := s.service.PortfolioActivity(r.Context(), actors, query)
 	if err != nil {

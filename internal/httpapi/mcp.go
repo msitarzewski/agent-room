@@ -13,6 +13,11 @@ import (
 	"github.com/msitarzewski/agent-room/internal/domain"
 )
 
+const mcpServerInstructions = `Agent Room coordinates work among claude, codex, antigravity, opencode, pi, and hermes.
+Use send_chat_message to narrate meaningful work: concise, human-readable progress pulses, multi-lane wave check-ins, security/review summaries, and handoffs. Keep updates crisp and scannable; never dump raw tool calls. Chat is for narrative awareness, not an implicit command bus.
+Keep task state honest: claim_task, then transition_task(status='working'), post_evidence for milestones, and request_review when ready. Completed and archived require human acceptance.
+Group multi-lane work using a shared wave_id on create_task and mark hard-gate tasks with gate: true. File cross-repository feature requests directly into another authorized project's project_id using create_task.`
+
 type mcpListInput struct {
 	ProjectID string `json:"project_id,omitempty" jsonschema:"optional authorized project ID (defaults to the URL project_id when present)"`
 	Cursor    string `json:"cursor,omitempty"`
@@ -162,9 +167,10 @@ type mcpTimelineOutput struct {
 }
 
 type mcpPortfolioActivityInput struct {
-	Window string `json:"window,omitempty" jsonschema:"time window to scan: 24h, 7d (default), or 30d"`
-	Cursor int64  `json:"cursor,omitempty" jsonschema:"optional positive cursor for paging older activity"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"maximum number of activity items to return, from 1 to 200"`
+	ProjectID string `json:"project_id,omitempty" jsonschema:"optional authorized project ID to scope activity (default all authorized projects)"`
+	Window    string `json:"window,omitempty" jsonschema:"time window to scan: 24h, 7d (default), or 30d"`
+	Cursor    int64  `json:"cursor,omitempty" jsonschema:"optional positive cursor for paging older activity"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"maximum number of activity items to return, from 1 to 200"`
 }
 
 type mcpMapOutput struct {
@@ -209,7 +215,7 @@ func (s *Server) mcpHandler() http.Handler {
 			}
 			return target, nil
 		}
-		server := mcp.NewServer(&mcp.Implementation{Name: "agent-room", Title: "Agent Room", Version: "1.0.0"}, nil)
+		server := mcp.NewServer(&mcp.Implementation{Name: "agent-room", Title: "Agent Room", Version: "1.0.0"}, &mcp.ServerOptions{Instructions: mcpServerInstructions})
 		mcp.AddTool(server, &mcp.Tool{Name: "list_projects", Description: "List Agent Room projects authorized for this service token."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, _ mcpEmptyInput) (*mcp.CallToolResult, mcpListOutput, error) {
 				projectIDs := identity.ProjectIDs
@@ -401,7 +407,7 @@ func (s *Server) mcpHandler() http.Handler {
 				output, err := mcpMutationResult(result, err)
 				return nil, output, err
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "send_chat_message", Description: "Send a coordination message; chat is not an implicit command bus."},
+		mcp.AddTool(server, &mcp.Tool{Name: "send_chat_message", Description: "Share concise, human-readable progress updates, multi-lane wave check-ins, security/review summaries, or handoffs. Keep messages scannable; chat is not an implicit command bus."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpChatInput) (*mcp.CallToolResult, mcpMutationOutput, error) {
 				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
@@ -608,14 +614,20 @@ func (s *Server) mcpHandler() http.Handler {
 				}
 				return nil, mcpTimelineOutput{Items: items, NextCursor: page.NextCursor, EventTypes: page.EventTypes}, nil
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "list_portfolio_activity", Description: "List recent non-heartbeat progress events (tasks, evidence, chat, reviews, approvals, coordination) newest-first across all authorized projects."},
+		mcp.AddTool(server, &mcp.Tool{Name: "list_portfolio_activity", Description: "List recent non-heartbeat progress events (tasks, evidence, chat, reviews, approvals, coordination) newest-first across authorized projects, optionally scoped to one project_id."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpPortfolioActivityInput) (*mcp.CallToolResult, app.PortfolioActivityPage, error) {
 				since, err := parsePortfolioActivityWindow(input.Window, time.Now())
 				if err != nil {
 					return nil, app.PortfolioActivityPage{}, err
 				}
 				actors := make(map[string]app.Actor)
-				if s.auth != nil {
+				if input.ProjectID != "" {
+					projectID, err := resolveProject(ctx, input.ProjectID)
+					if err != nil {
+						return nil, app.PortfolioActivityPage{}, err
+					}
+					actors[projectID] = actor
+				} else if s.auth != nil {
 					projects, err := s.auth.ProjectsForService(ctx, identity)
 					if err != nil {
 						return nil, app.PortfolioActivityPage{}, err
