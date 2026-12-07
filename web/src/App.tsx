@@ -14,6 +14,7 @@ import { TimelinePage } from "./pages/TimelinePage";
 import { WorkersPage } from "./pages/WorkersPage";
 import { WorkspacePage } from "./pages/WorkspacePage";
 import { StreamProvider } from "./stream/StreamContext";
+import { VoiceProvider } from "./voice/VoiceContext";
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
@@ -96,9 +97,11 @@ function ProtectedRoutes({ pathname, navigate }: {
   }
   return (
     <StreamProvider>
-      <AppShell pathname={pathname} navigate={navigate}>
-        {renderRoute(pathname, navigate)}
-      </AppShell>
+      <VoiceProvider>
+        <AppShell pathname={pathname} navigate={navigate}>
+          {renderRoute(pathname, navigate)}
+        </AppShell>
+      </VoiceProvider>
     </StreamProvider>
   );
 }

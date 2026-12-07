@@ -44,6 +44,28 @@ const data: Record<string, unknown[]> = {
     ...base, id: "message_1", author_id: "agent_pip", role: "assistant",
     body: "I found one review that needs your attention.",
   }],
+  "/api/v1/portfolio/activity": [
+    {
+      id: "activity_beta", cursor: 58, project_id: "project_beta", project_name: "Beta Lab", type: "chat_message.created",
+      subject_type: "chat_message", subject_id: "message_beta", actor_id: "agent_antigravity", occurred_at: "2026-07-27T12:05:00Z",
+      summary: `Beta lane is green; handing off ${"release-notes-without-natural-breaks-".repeat(5)}now.`,
+    },
+    {
+      id: "activity_evidence", cursor: 57, project_id: "project_alpha", project_name: "Agent Room", type: "evidence.created",
+      subject_type: "evidence", subject_id: "evidence_1", actor_id: "agent_codex", occurred_at: "2026-07-27T12:04:00Z",
+      kind: "test_result", summary: "All 145 API tests pass", task_id: "task_1",
+    },
+    {
+      id: "activity_review", cursor: 56, project_id: "project_alpha", project_name: "Agent Room", type: "task.review",
+      subject_type: "task", subject_id: "task_1", actor_id: "agent_claude", occurred_at: "2026-07-27T12:03:00Z",
+      title: `Wave 3 API gate ${"with-a-very-long-unbroken-contract-name-".repeat(4)}`, status: "review", task_id: "task_1",
+    },
+    {
+      id: "activity_pip", cursor: 55, project_id: "project_alpha", project_name: "Agent Room", type: "chat_message.created",
+      subject_type: "chat_message", subject_id: "message_1", actor_id: "agent_pip", occurred_at: "2026-07-27T12:01:00Z",
+      summary: "I found one review that needs your attention.",
+    },
+  ],
   "/api/v1/budgets": [{
     ...base, id: "budget_1", name: "Daily token budget", scope_type: "project",
     scope_id: "project_alpha", token_limit: 100000, token_used: 38000,
@@ -558,5 +580,102 @@ for (const viewport of [
       path: testInfo.outputPath(`${viewport.width}x${viewport.height}.png`),
       fullPage: true,
     });
+  });
+}
+
+/** Records speech instead of playing it, so the room can be exercised identically in every engine. */
+function installRecordedSpeech() {
+  const spoken: string[] = [];
+  class RecordedUtterance {
+    text: string;
+    voice = null;
+    pitch = 1;
+    rate = 1;
+    lang = "";
+    onend: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(text: string) { this.text = text; }
+  }
+  const synth = {
+    speak: (utterance: RecordedUtterance) => {
+      spoken.push(utterance.text);
+      // Finish shortly afterwards, as a real engine would, so the speaking indicator settles.
+      window.setTimeout(() => utterance.onend?.(), 50);
+    },
+    cancel: () => undefined,
+    getVoices: () => [],
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  };
+  Object.defineProperty(window, "speechSynthesis", { value: synth, configurable: true });
+  Object.defineProperty(window, "SpeechSynthesisUtterance", { value: RecordedUtterance, configurable: true, writable: true });
+  Object.defineProperty(window, "__agentRoomSpoken", { value: spoken });
+}
+
+for (const viewport of [
+  { width: 1440, height: 1000 },
+  { width: 760, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`narrates work and chat in one room with opt-in voice and no overflow at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.addInitScript(installRecordedSpeech);
+    await page.setViewportSize(viewport);
+    await boot(page);
+    const spoken = () => page.evaluate(() => (window as unknown as { __agentRoomSpoken: string[] }).__agentRoomSpoken);
+    await page.goto("/chat");
+    const room = page.getByRole("region", { name: "Room conversation and narrated work" });
+    await expect(room.getByText("I found one review that needs your attention.")).toBeVisible();
+    await expect(room.getByText(/moved Wave 3 API gate/)).toBeVisible();
+    await expect(room.getByText(/posted test result evidence: All 145 API tests pass/)).toBeVisible();
+    await expect(room.getByText(/Beta lane is green/)).toHaveCount(0);
+    // The log pins its newest entry inside itself; the page never scrolls past the header to do it.
+    const scrollState = () => page.evaluate(() => {
+      const log = document.querySelector<HTMLElement>(".chat-log");
+      return { pageScroll: window.scrollY, pinned: !!log && log.scrollTop + log.clientHeight >= log.scrollHeight - 2 };
+    });
+    await expect.poll(scrollState).toEqual({ pageScroll: 0, pinned: true });
+
+    const controls = page.getByRole("group", { name: "Ambient voice" });
+    await expect(controls.getByRole("button", { name: "Listen" })).toHaveAttribute("aria-pressed", "false");
+    expect(await spoken()).toEqual([]);
+    await page.getByRole("button", { name: "Speak Codex's update" }).click();
+    expect((await spoken()).at(-1)).toBe("Codex posted test result evidence: All 145 API tests pass.");
+    await controls.getByRole("button", { name: "Listen" }).click();
+    await expect(controls.getByRole("button", { name: "Listen" })).toHaveAttribute("aria-pressed", "true");
+    await expect(controls.getByText("Listening")).toBeVisible();
+    expect((await spoken()).at(-1)).toBe("Ambient voice on.");
+    await controls.getByText("Voice options").click();
+    await expect(controls.getByRole("button", { name: "Chat & decisions" })).toHaveAttribute("aria-pressed", "true");
+    await expect(controls.getByRole("button", { name: "All progress" })).toBeVisible();
+    const overflow = () => page.evaluate((selectors) => ({
+      document: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      elements: Array.from(document.querySelectorAll<HTMLElement>(selectors))
+        .filter((element) => element.checkVisibility() && element.scrollWidth > element.clientWidth + 1)
+        .map((element) => element.className),
+    }), ".topbar, .voice-controls, .voice-menu__body, .page-header, .room-toggles, .voice-bar, .chat-log, .chat-message, .room-work, .room-work__body, .chat-composer");
+    expect(await overflow()).toEqual({ document: false, elements: [] });
+    const menuBox = await page.locator(".voice-menu__body").boundingBox();
+    expect(menuBox && menuBox.x >= 0 && menuBox.x + menuBox.width <= viewport.width).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(controls.getByRole("button", { name: "All progress" })).toBeHidden();
+
+    await page.getByRole("group", { name: "Room scope" }).getByRole("button", { name: "All projects" }).click();
+    const portfolioRoom = page.getByRole("region", { name: "Room conversation and narrated work" });
+    await expect(portfolioRoom.getByText(/Beta lane is green/)).toBeVisible();
+    await expect(portfolioRoom.getByText("Beta Lab", { exact: true })).toBeVisible();
+    await expect.poll(async () => (await scrollState()).pinned).toBe(true);
+
+    expect(await overflow()).toEqual({ document: false, elements: [] });
+    const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+    expect(results.violations).toEqual([]);
+    await page.screenshot({ path: testInfo.outputPath(`chat-room-${viewport.width}.png`), fullPage: true });
+
+    await page.getByRole("group", { name: "Room view" }).getByRole("button", { name: "Chat only" }).click();
+    await expect(portfolioRoom).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Room messages" }).getByText(/Beta lane is green/)).toBeVisible();
+    await expect(page.locator(".room-work")).toHaveCount(0);
+    await controls.getByText("Voice options").click();
+    await controls.getByRole("button", { name: "Mute" }).click();
+    await expect(controls.getByRole("button", { name: "Listen" })).toHaveAttribute("aria-pressed", "false");
   });
 }

@@ -1,6 +1,8 @@
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useAuth } from "../auth/AuthContext";
 import { useStream } from "../stream/StreamContext";
+import { useVoice } from "../voice/VoiceContext";
+import type { VoiceMode, VoiceScope } from "../voice/voiceEngine";
 import { RelativeTime, StatusPill } from "./Common";
 
 const navigation = [
@@ -18,6 +20,98 @@ const navigation = [
 ];
 
 const PORTFOLIO_OPTION = "__portfolio__";
+const VOICE_MODES: { value: VoiceMode; label: string }[] = [
+  { value: "decisions", label: "Chat & decisions" },
+  { value: "all", label: "All progress" },
+];
+const VOICE_SCOPES: { value: VoiceScope; label: string }[] = [
+  { value: "project", label: "This project" },
+  { value: "all", label: "All projects" },
+];
+
+/** Compact, opt-in ambient voice controls; nothing renders where the browser cannot speak. */
+function AmbientVoiceControls() {
+  const voice = useVoice();
+  const menuRef = useRef<HTMLDetailsElement | null>(null);
+
+  // A native <details> stays open; close the popover like one on outside press or Escape.
+  useEffect(() => {
+    if (!voice.enabled) return;
+    const close = (event: PointerEvent | KeyboardEvent) => {
+      const menu = menuRef.current;
+      if (!menu?.open) return;
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== "Escape") return;
+        const hadFocus = menu.contains(document.activeElement);
+        menu.open = false;
+        if (hadFocus) menu.querySelector("summary")?.focus();
+      } else if (!(event.target instanceof Node && menu.contains(event.target))) {
+        menu.open = false;
+      }
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [voice.enabled]);
+
+  if (!voice.supported) return null;
+  const speaking = voice.speaking;
+  return (
+    <div className={voice.enabled ? "voice-controls voice-controls--on" : "voice-controls"} role="group" aria-label="Ambient voice">
+      <button
+        className="voice-toggle"
+        type="button"
+        aria-pressed={voice.enabled}
+        title={voice.enabled ? "Ambient voice is on. Select to mute." : "Speak new chat and decisions aloud"}
+        onClick={() => voice.setEnabled(!voice.enabled)}
+      >
+        <span className={speaking ? "voice-toggle__bars is-speaking" : "voice-toggle__bars"} aria-hidden="true"><i /><i /><i /></span>
+        Listen
+      </button>
+      {voice.enabled || speaking ? (
+        <span className="voice-now" title={speaking?.text}>{speaking ? speaking.speaker : "Listening"}</span>
+      ) : null}
+      {speaking ? (
+        <button className="button button--compact button--secondary" type="button" onClick={voice.skip}>Skip</button>
+      ) : null}
+      {voice.enabled ? (
+        <details className="voice-menu" ref={menuRef}>
+          <summary>Voice options</summary>
+          <div className="voice-menu__body">
+            <span className="voice-menu__label" id="voice-mode-label">Speak</span>
+            <div className="segmented" role="group" aria-labelledby="voice-mode-label">
+              {VOICE_MODES.map((option) => (
+                <button key={option.value} type="button" aria-pressed={voice.mode === option.value} onClick={() => voice.setMode(option.value)}>
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <span className="voice-menu__label" id="voice-scope-label">From</span>
+            <div className="segmented" role="group" aria-labelledby="voice-scope-label">
+              {VOICE_SCOPES.map((option) => (
+                <button key={option.value} type="button" aria-pressed={voice.scope === option.value} onClick={() => voice.setScope(option.value)}>
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <div className="voice-menu__actions">
+              <button className="button button--compact button--secondary" type="button" onClick={voice.stop} disabled={!speaking && voice.queued === 0}>
+                Stop speaking
+              </button>
+              <button className="button button--compact button--secondary" type="button" onClick={() => voice.setEnabled(false)}>
+                Mute
+              </button>
+            </div>
+            <small>Never speaks heartbeats. An agent&apos;s progress updates are skipped within 8 seconds of its last spoken update; at most 6 updates wait.</small>
+          </div>
+        </details>
+      ) : null}
+    </div>
+  );
+}
 const RECENT_PROJECT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function AppShell({ children, pathname, navigate }: {
@@ -139,11 +233,14 @@ export function AppShell({ children, pathname, navigate }: {
               <small>Message receipt includes heartbeats.</small>
             </div></details>
           </div>
-          {stream.status !== "connected" ? (
-            <button className="button button--compact button--secondary" type="button" onClick={stream.reconnect}>
-              Reconnect
-            </button>
-          ) : null}
+          <div className="topbar-actions">
+            <AmbientVoiceControls />
+            {stream.status !== "connected" ? (
+              <button className="button button--compact button--secondary" type="button" onClick={stream.reconnect}>
+                Reconnect
+              </button>
+            ) : null}
+          </div>
         </header>
         {stream.status === "reconnecting" || stream.status === "error" || stream.status === "disconnected" ? (
           <div className="connection-banner" role="status">
