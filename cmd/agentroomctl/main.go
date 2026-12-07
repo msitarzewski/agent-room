@@ -237,6 +237,7 @@ func run() error {
 
 func report(args []string) error {
 	var options adapters.ReportOptions
+	var batchStdin bool
 	flags := flag.NewFlagSet("report", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&options.ProjectID, "project-id", "", "authorized project ID")
@@ -257,6 +258,7 @@ func report(args []string) error {
 	flags.StringVar(&options.TokenFile, "token-file", "", "owner-only bearer token file")
 	flags.StringVar(&options.AdapterURL, "adapter-url", "", "private HTTPS or loopback HTTP adapter endpoint")
 	flags.DurationVar(&options.Timeout, "timeout", 5*time.Second, "HTTP timeout from 1s to 30s")
+	flags.BoolVar(&batchStdin, "batch-stdin", false, "read trusted JSONL cockpit lanes from stdin (state-dir is the shared private queue root)")
 	flags.BoolVar(&options.RetryOnly, "retry", false, "deliver only previously queued observations")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -269,7 +271,13 @@ func report(args []string) error {
 	if flags.NArg() != 0 {
 		return errors.New("report accepts named metadata flags only")
 	}
-	result, err := adapters.Report(options)
+	var result any
+	var err error
+	if batchStdin {
+		result, err = adapters.BatchReport(os.Stdin, options)
+	} else {
+		result, err = adapters.Report(options)
+	}
 	if encodeErr := json.NewEncoder(os.Stdout).Encode(result); encodeErr != nil {
 		return errors.New("report result cannot be written")
 	}

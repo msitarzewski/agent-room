@@ -1,5 +1,5 @@
 import { api, ApiError } from "../api/client";
-import type { CoordinationItem, Project, ProjectOverview, SourceFreshness, WorkspaceSnapshot } from "../api/types";
+import type { Approval, CoordinationItem, Project, ProjectOverview, SourceFreshness, Task, WorkspaceSnapshot } from "../api/types";
 
 /** A snapshot is one server-side read boundary, never a mix of collection pages. */
 export async function loadWorkspace(projectId: string, signal: AbortSignal): Promise<WorkspaceSnapshot> {
@@ -53,6 +53,65 @@ export function portfolioSignals(projects: readonly Project[], entries: Record<s
   const rank: Record<CoordinationItem["kind"], number> = { blocker: 0, attention: 0, request: 1, review: 2, run: 3, agent: 4, task: 5, human_approval: 0 };
   return projects.flatMap((project) => (entries[project.id]?.overview?.coordination?.items ?? []).map((item) => ({ ...item, project_id: project.id, project_name: project.name })))
     .sort((a, b) => rank[a.kind] - rank[b.kind] || a.project_id.localeCompare(b.project_id) || a.id.localeCompare(b.id));
+}
+
+export interface WaveRollup {
+  waveId: string;
+  /** Latest task update in the wave; drives most-recent-first ordering. */
+  updatedAt: string;
+  tasks: Task[];
+  gates: Task[];
+  counts: { working: number; review: number; blocked: number; completed: number; total: number };
+  /** Gates accepted by a human (completed or archived). */
+  gatesComplete: number;
+  /** Pending go/no-go approvals bound to a task in this wave or to the whole project. */
+  pendingApprovals: Approval[];
+}
+
+export function taskWaveId(task: Pick<Task, "wave_id">): string | null {
+  return task.wave_id?.trim() || null;
+}
+
+function isAccepted(task: Task): boolean {
+  return task.status === "completed" || task.status === "archived";
+}
+
+/** Groups recorded wave tasks only; tasks without a wave_id are never placed in a wave. */
+export function waveRollups(tasks: readonly Task[], approvals: readonly Approval[]): WaveRollup[] {
+  const groups = new Map<string, Task[]>();
+  for (const task of tasks) {
+    const waveId = taskWaveId(task);
+    if (!waveId) continue;
+    const group = groups.get(waveId);
+    if (group) group.push(task);
+    else groups.set(waveId, [task]);
+  }
+  const pending = approvals.filter((approval) => approval.status === "pending");
+  const time = (value: string) => {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  return [...groups].map(([waveId, waveTasks]): WaveRollup => {
+    const ids = new Set(waveTasks.map((task) => task.id));
+    const gates = waveTasks.filter((task) => task.gate === true);
+    const updatedAt = waveTasks.reduce((latest, task) => (time(task.updated_at) > time(latest) ? task.updated_at : latest), waveTasks[0]!.updated_at);
+    return {
+      waveId,
+      updatedAt,
+      tasks: waveTasks,
+      gates,
+      counts: {
+        working: waveTasks.filter((task) => task.status === "working").length,
+        review: waveTasks.filter((task) => task.status === "review").length,
+        blocked: waveTasks.filter((task) => task.status === "blocked").length,
+        completed: waveTasks.filter(isAccepted).length,
+        total: waveTasks.length,
+      },
+      gatesComplete: gates.filter(isAccepted).length,
+      pendingApprovals: pending.filter((approval) =>
+        approval.resource_type === "project" || (approval.resource_type === "task" && ids.has(approval.resource_id))),
+    };
+  }).sort((a, b) => time(b.updatedAt) - time(a.updatedAt) || a.waveId.localeCompare(b.waveId));
 }
 
 export interface PortfolioEntry {

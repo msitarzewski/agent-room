@@ -441,6 +441,106 @@ describe("Agent Room application", () => {
     }
   });
 
+  it("rolls up waves with hard-gate evidence, pending go/no-go approvals, and a wave filter", async () => {
+    const previous = {
+      tasks: endpointItems["/api/v1/tasks"],
+      evidence: endpointItems["/api/v1/evidence"],
+      approvals: endpointItems["/api/v1/approvals"],
+    };
+    const waveTask = (id: string, overrides: Record<string, unknown>) => ({ ...task, id, review_state: undefined, approval_state: undefined, ...overrides });
+    const pendingApproval = (id: string, overrides: Record<string, unknown>) => ({ ...approval, id, status: "pending", context: undefined, ...overrides });
+    endpointItems["/api/v1/tasks"] = [
+      task,
+      waveTask("task_api_gate", { title: "API contract gate", wave_id: "wave-3", gate: true, status: "working", owner_id: "agent_codex", updated_at: "2026-07-27T13:00:00Z" }),
+      waveTask("task_ui_lane", { title: "Rollup UI lane", wave_id: "wave-3", status: "review", owner_id: "agent_claude", updated_at: "2026-07-27T12:30:00Z" }),
+      waveTask("task_docs_lane", { title: "Cockpit docs lane", wave_id: "wave-3", status: "blocked", blocked_reason: "Waiting for the contract.", updated_at: "2026-07-27T12:10:00Z" }),
+      waveTask("task_w2_gate", { title: "Release smoke gate", wave_id: "wave-2", gate: true, status: "completed", owner_id: undefined, updated_at: "2026-07-26T09:00:00Z" }),
+    ];
+    endpointItems["/api/v1/evidence"] = [
+      { ...(previous.evidence?.[0] as object), id: "evidence_gate_1", task_id: "task_api_gate", run_id: undefined, summary: "Contract tests" },
+      { ...(previous.evidence?.[0] as object), id: "evidence_gate_2", task_id: "task_api_gate", run_id: undefined, summary: "Coverage report" },
+      { ...(previous.evidence?.[0] as object), id: "evidence_w2", task_id: "task_w2_gate", run_id: undefined, summary: "Smoke run" },
+      ...(previous.evidence ?? []),
+    ];
+    endpointItems["/api/v1/approvals"] = [
+      approval,
+      pendingApproval("approval_api_gate", { kind: "task_gate", resource_type: "task", resource_id: "task_api_gate", reason: "Ship the wave 3 API contract." }),
+      pendingApproval("approval_project_go", { kind: "project_gate", resource_type: "project", resource_id: "project_alpha", reason: "Release the milestone." }),
+      pendingApproval("approval_outside", { kind: "task_gate", resource_type: "task", resource_id: task.id, reason: "Unrelated to any wave." }),
+    ];
+    try {
+      const user = userEvent.setup();
+      const { container } = await renderPath("/tasks");
+      const rollup = within(await screen.findByRole("region", { name: "Waves & hard gates" }));
+      expect(rollup.getAllByRole("heading", { level: 3 }).map((node) => node.textContent)).toEqual(["wave-3", "wave-2"]);
+
+      const current = within(rollup.getByRole("article", { name: "wave-3" }));
+      const lanes = within(current.getByLabelText("Lane status for wave-3"));
+      expect(lanes.getByText("Working").parentElement).toHaveTextContent("Working1");
+      expect(lanes.getByText("Review").parentElement).toHaveTextContent("Review1");
+      expect(lanes.getByText("Blocked").parentElement).toHaveTextContent("Blocked1");
+      expect(lanes.getByText("Completed").parentElement).toHaveTextContent("Completed0");
+      expect(lanes.getByText("Lanes").parentElement).toHaveTextContent("Lanes3");
+      const gates = within(current.getByRole("list", { name: "Hard gates in wave-3" }));
+      expect(gates.getByText("API contract gate")).toBeInTheDocument();
+      expect(gates.getByText("Owner agent_codex · 2 linked evidence records")).toBeInTheDocument();
+      expect(gates.queryByText("Rollup UI lane")).not.toBeInTheDocument();
+      expect(current.getByText("Go/no-go pending · 2 approvals")).toBeInTheDocument();
+      expect(current.getByText("API contract gate · task_gate")).toBeInTheDocument();
+      expect(current.getByText("Project gate · project_gate")).toBeInTheDocument();
+      expect(current.queryByText("Unrelated to any wave.")).not.toBeInTheDocument();
+      expect(current.getByRole("link", { name: "Review in Approvals" })).toHaveAttribute("href", "/approvals");
+
+      const previousWave = within(rollup.getByRole("article", { name: "wave-2" }));
+      expect(previousWave.getByText("Owner unassigned · 1 linked evidence record")).toBeInTheDocument();
+      expect(previousWave.getByText("Go/no-go pending · 1 approval")).toBeInTheDocument();
+      expect(previousWave.queryByText("API contract gate · task_gate")).not.toBeInTheDocument();
+
+      const board = () => container.querySelector<HTMLElement>(".task-board")!;
+      expect(within(board()).getAllByText("Wave: wave-3")).toHaveLength(3);
+      expect(within(board()).getAllByText("Hard gate")).toHaveLength(1);
+      expect(within(board()).getByText("Build secure session flow")).toBeInTheDocument();
+      expect(within(board()).queryByText("Release smoke gate")).not.toBeInTheDocument();
+      expect((await axe(container)).violations).toEqual([]);
+
+      await user.click(current.getByRole("button", { name: "Filter to wave wave-3" }));
+      expect(screen.getByText("Showing wave wave-3")).toBeInTheDocument();
+      expect(within(board()).queryByText("Build secure session flow")).not.toBeInTheDocument();
+      expect(within(board()).getByRole("heading", { name: "API contract gate" })).toBeInTheDocument();
+      expect(within(board()).getByRole("heading", { name: "Rollup UI lane" })).toBeInTheDocument();
+      expect(within(board()).getByRole("heading", { name: "Cockpit docs lane" })).toBeInTheDocument();
+      await user.selectOptions(screen.getByLabelText("Status"), "all");
+      expect(within(board()).queryByText("Release smoke gate")).not.toBeInTheDocument();
+      await user.click(current.getByRole("button", { name: "All waves" }));
+      expect(within(board()).getByText("Build secure session flow")).toBeInTheDocument();
+      expect(within(board()).getByText("Release smoke gate")).toBeInTheDocument();
+      expect(screen.getByText("2 waves")).toBeInTheDocument();
+    } finally {
+      endpointItems["/api/v1/tasks"] = previous.tasks ?? [];
+      endpointItems["/api/v1/evidence"] = previous.evidence ?? [];
+      endpointItems["/api/v1/approvals"] = previous.approvals ?? [];
+    }
+  });
+
+  it("omits the wave rollup without waves and flags unavailable gate approvals honestly", async () => {
+    const first = await renderPath("/tasks");
+    expect(await screen.findByText("Build secure session flow")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Waves & hard gates" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Wave:/)).not.toBeInTheDocument();
+    first.unmount();
+
+    const previous = endpointItems["/api/v1/tasks"];
+    endpointItems["/api/v1/tasks"] = [{ ...task, wave_id: "wave-9", gate: true }];
+    try {
+      await renderPath("/tasks", { deniedPath: "/api/v1/approvals" });
+      const rollup = within(await screen.findByRole("region", { name: "Waves & hard gates" }));
+      expect(await rollup.findByText(/Gate evidence or approvals are unavailable for your role/)).toBeInTheDocument();
+      expect(rollup.queryByText(/Go\/no-go pending/)).not.toBeInTheDocument();
+    } finally {
+      endpointItems["/api/v1/tasks"] = previous ?? [];
+    }
+  });
+
   it("reviews the exact approval target before deciding", async () => {
     const previous = endpointItems["/api/v1/approvals"];
     endpointItems["/api/v1/approvals"] = [{ ...approval, status: "pending" }];

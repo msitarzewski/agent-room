@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -97,4 +98,97 @@ func randomID() string {
 		panic(err)
 	}
 	return hex.EncodeToString(value[:])
+}
+
+// CockpitLane is explicit, trusted operator-supplied metadata for one native
+// terminal lane. It contains no transcript and does not launch any worker.
+type CockpitLane struct {
+	ProjectID       string `json:"project_id"`
+	Runtime         string `json:"runtime"`
+	AgentID         string `json:"agent_id"`
+	InstanceID      string `json:"instance_id"`
+	DisplayName     string `json:"display_name"`
+	SessionID       string `json:"session_id"`
+	DriverAgentID   string `json:"driver_agent_id"`
+	ParentSessionID string `json:"parent_session_id"`
+	CockpitState    string `json:"cockpit_state"`
+	AgentStatus     string `json:"agent_status"`
+	SessionStatus   string `json:"session_status"`
+	RunStatus       string `json:"run_status"`
+	RunID           string `json:"run_id"`
+	TaskID          string `json:"task_id"`
+	Summary         string `json:"summary"`
+	StateDir        string `json:"state_dir"`
+	TokenFile       string `json:"token_file"`
+	AdapterURL      string `json:"adapter_url"`
+	Timeout         string `json:"timeout"`
+}
+
+// Normalize converts cockpit states to the existing report contract. A lane
+// without a native run ID reports presence only; it never fabricates a run.
+func (lane CockpitLane) Normalize(defaults ReportOptions) (ReportOptions, error) {
+	var agent, session, run string
+	switch lane.CockpitState {
+	case "working":
+		agent, session, run = "active", "active", "running"
+	case "needs-you", "needs_input", "blocked":
+		agent, session, run = "blocked", "active", "blocked"
+	case "idle":
+		agent, session, run = "idle", "idle", "idle"
+	case "done":
+		agent, session, run = "idle", "idle", "completed"
+	case "exited":
+		agent, session, run = "disconnected", "closed", "completed"
+	default:
+		return ReportOptions{}, fmt.Errorf("unknown cockpit_state")
+	}
+	if lane.SessionID == "" {
+		return ReportOptions{}, fmt.Errorf("cockpit lane requires an explicit native session ID")
+	}
+	options := ReportOptions{
+		ProjectID: lane.ProjectID, Runtime: lane.Runtime, AgentID: lane.AgentID,
+		InstanceID: lane.InstanceID, DisplayName: lane.DisplayName, SessionID: lane.SessionID,
+		DriverAgentID: lane.DriverAgentID, ParentSessionID: lane.ParentSessionID,
+		AgentStatus: agent, SessionStatus: session, RunID: lane.RunID, RunStatus: lane.RunStatus,
+		TaskID: lane.TaskID, Summary: lane.Summary, StateDir: lane.StateDir,
+		TokenFile: lane.TokenFile, AdapterURL: lane.AdapterURL, Timeout: defaults.Timeout, Now: defaults.Now,
+	}
+	if options.RunID != "" && options.RunStatus == "" {
+		options.RunStatus = run
+	}
+	for _, pair := range []struct {
+		target *string
+		value  string
+	}{
+		{&options.ProjectID, defaults.ProjectID}, {&options.TokenFile, defaults.TokenFile},
+		{&options.AdapterURL, defaults.AdapterURL}, {&options.StateDir, defaults.StateDir},
+	} {
+		if *pair.target == "" {
+			*pair.target = pair.value
+		}
+	}
+	if lane.AgentStatus != "" {
+		options.AgentStatus = lane.AgentStatus
+	}
+	if lane.SessionStatus != "" {
+		options.SessionStatus = lane.SessionStatus
+	}
+	if lane.Timeout != "" {
+		timeout, err := time.ParseDuration(lane.Timeout)
+		if err != nil {
+			return ReportOptions{}, fmt.Errorf("invalid cockpit timeout")
+		}
+		options.Timeout = timeout
+	}
+	endpoint, err := validateReport(&options)
+	if err != nil {
+		return ReportOptions{}, err
+	}
+	if lane.StateDir == "" {
+		// Report binds each queue to a single identity. A shared batch root
+		// therefore needs stable subdirectories rather than a shared queue.
+		options.StateDir = filepath.Join(options.StateDir, StableSourceID(
+			options.ProjectID, options.Runtime, options.AgentID, options.InstanceID, endpoint))
+	}
+	return options, nil
 }

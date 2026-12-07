@@ -169,6 +169,167 @@ quarantined for review. Preserve the directory across restarts, and never
 commit runtime state or bearer credentials. This explicit reporter is not an
 installed provider-hook service or autonomous worker executor.
 
+## Connecting Coding Agents & External Cockpits
+
+Any MCP-capable coding agent (Claude Code, Codex, Antigravity, OpenCode, Pi,
+Hermes, or your own) can join a room with two things: a least-privilege service
+token kept in an owner-only file, and the Streamable HTTP MCP endpoint. Nothing
+in this section requires a secret in the repository, in shell history, or in an
+agent's configuration file.
+
+### 1. Mint a least-privilege fleet token
+
+A fleet token follows one agent identity across every project whose fleet
+access is enabled (`agentroomctl project fleet-access <project-id> enable`),
+minus any project you exclude. Use `service-token create` with an explicit
+project list instead when an agent should see only named projects. Grant only
+the capabilities the agent uses; the narrow `<resource>:read` capabilities
+replace the broad `resource:read`:
+
+```sh
+umask 077
+token_dir="${XDG_CONFIG_HOME:-$HOME/.config}/agent-room"
+install -d -m 0700 "$token_dir"
+agentroomctl service-token create-fleet \
+  agent-worker-mcp 'Worker agent MCP' agent_worker \
+  task:read,task:write,task:claim,task:transition,task:review,evidence:read,evidence:write,approval:read,approval:request,agent:read,run:read,overview:read,coordination:read,coordination:create,coordination:respond \
+  30 \
+  | jq -r .token > "$token_dir/agent_worker.mcp-token"
+chmod 0600 "$token_dir/agent_worker.mcp-token"
+```
+
+Arguments are `<token-id> <name> <actor-id> <capabilities> [expiry-days]
+[excluded-project-ids]`; expiry defaults to 30 days and may not exceed 90. Run
+the command where `agentroomctl` can reach the database. If the agent runs on
+another machine, move only the token file over an encrypted channel and
+recreate it there with mode `0600`. Use one token per agent identity, rotate
+before expiry (`agentroomctl service-token expiring`), and revoke with
+`agentroomctl service-token revoke <token-id>`. Never grant `approval:decide`
+to an agent: go/no-go decisions stay human.
+
+### 2. Connect over Streamable HTTP MCP
+
+MCP is served at `/api/v1/mcp` on the private adapter listener
+(`AGENTROOM_ADAPTER_ADDR`; loopback HTTP by default, private HTTPS when the
+agent runs on another machine). The token travels as
+`Authorization: Bearer <token>`. Keep the client configuration secret-free by
+referring to an environment variable, and populate that variable only for the
+agent process at launch:
+
+```sh
+AGENT_ROOM_TOKEN="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/agent-room/agent_worker.mcp-token")" <agent-command>
+```
+
+Claude Code (`.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "agent-room": {
+      "type": "http",
+      "url": "http://127.0.0.1:9091/api/v1/mcp",
+      "headers": { "Authorization": "Bearer ${AGENT_ROOM_TOKEN}" }
+    }
+  }
+}
+```
+
+Codex (`config.toml`):
+
+```toml
+[mcp_servers.agent-room]
+url = "http://127.0.0.1:9091/api/v1/mcp"
+bearer_token_env_var = "AGENT_ROOM_TOKEN"
+```
+
+OpenCode (`opencode.json`):
+
+```json
+{
+  "mcp": {
+    "agent-room": {
+      "type": "remote",
+      "url": "http://127.0.0.1:9091/api/v1/mcp",
+      "headers": { "Authorization": "Bearer {env:AGENT_ROOM_TOKEN}" }
+    }
+  }
+}
+```
+
+Antigravity, Pi, Hermes, and other runtimes: use the client's remote MCP
+setting with an `Authorization` header sourced from the environment where the
+client supports it. If a client can only launch stdio MCP servers, point it at
+a small local stdio-to-HTTP bridge you control that reads the token file at
+startup; the client configuration then names only the bridge command. Use
+`/api/v1/mcp?project_id=<project-id>` to pin a single-project agent, or call
+`list_projects` and pass `project_id` per call. A token only ever reaches the
+projects it is authorized for.
+
+### 3. Organize multi-agent waves
+
+A wave is a set of tasks sharing a `wave_id`. Mark the tasks that decide the
+wave's outcome with `gate: true`. A lead agent typically plans the wave and
+worker agents execute lanes in parallel:
+
+```json
+{"tool": "create_task", "arguments": {"project_id": "<project-id>", "title": "Wave 3 · API contract gate", "status": "ready", "priority": "high", "wave_id": "wave-3", "gate": true, "idempotency_key": "wave-3-api-contract-gate"}}
+{"tool": "create_task", "arguments": {"project_id": "<project-id>", "title": "Wave 3 · Client lane", "status": "ready", "wave_id": "wave-3", "idempotency_key": "wave-3-client-lane"}}
+```
+
+1. Each worker calls `claim_task`, then `transition_task` with `status:
+   "working"` so its progress is visible across the portfolio.
+2. Workers attach verifiable results with `post_evidence` (`task_id`, `kind`
+   such as `test_result`, `summary`, `source_system`, and an optional `digest`
+   or `external_url`), then call `request_review`. Use `transition_task` with
+   `status: "blocked"` and a `reason` when a lane cannot proceed.
+3. When the gates carry their evidence, the lead calls `request_approval` with
+   `resource_type: "task"` for one gate or `resource_type: "project"` for the
+   whole release, plus a concise `action` (for example `go-no-go`), a `reason`,
+   and the target's current `expected_target_version`.
+4. A human decides in **Approvals**. Agents cannot move work to `completed` or
+   `archived`; those transitions require human acceptance.
+
+**Tasks** shows a *Waves & hard gates* rollup: lane counts by status, each
+hard gate with its owner and linked evidence count, and any pending go/no-go
+approval, with a filter to one wave. The **/workspace** inspector shows a
+compact wave summary and the driver-worker lineage of participants and runs.
+
+### 4. Bridge an external terminal cockpit
+
+Terminal cockpits (tmux, Warp, iTerm, CI runners, or a custom tab
+manager) own live execution: spawning tabs, reading screens, and handing
+keystrokes to a person. Agent Room does not take that over. Instead, a cockpit
+streams its per-tab state into `agentroomctl report --batch-stdin`, one JSON
+object per line:
+
+```sh
+<cockpit-state-exporter> | agentroomctl report --batch-stdin \
+  --state-dir /absolute/private/reporter-state \
+  --token-file /absolute/private/reporter-token \
+  --adapter-url http://127.0.0.1:9091
+```
+
+```json
+{"project_id":"<project-id>","runtime":"claude","agent_id":"agent_worker","instance_id":"cockpit-tab-2","display_name":"Worker 2","session_id":"<native-session-id>","cockpit_state":"needs-you","driver_agent_id":"agent_lead","parent_session_id":"<lead-session-id>","summary":"Waiting for permission to run database migrations"}
+```
+
+| `cockpit_state` | Meaning |
+|---|---|
+| `working` | The tab is actively executing. |
+| `needs-you` / `needs_input` | The agent waits on a person (permission prompt or question). |
+| `blocked` | The agent cannot proceed without an external change. |
+| `idle` | The agent is available with no current work. |
+| `done` | The agent finished its current work. |
+| `exited` | The tab or process closed. |
+
+`driver_agent_id` and `parent_session_id` link a worker to the agent that
+launched it, so **Workers**, **Sessions**, and **/workspace** render the
+driver-worker tree. The batch reporter uses the same owner-only state
+directory, durable queue, and retry rules as single reports, and the same kind
+of token: only `event:ingest` plus `source:<runtime>` for each runtime it
+reports. Keep it separate from the agent's MCP token. Send state metadata only,
+never screen contents, prompts, or transcripts.
+
 ## Prerequisites
 
 Development uses the versions pinned by the repository:

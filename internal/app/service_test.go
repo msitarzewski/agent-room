@@ -1318,3 +1318,62 @@ func TestPortfolioActivity(t *testing.T) {
 		t.Fatal("expected repo error propagation")
 	}
 }
+
+func TestServiceTaskWaveMetadata(t *testing.T) {
+	ctx := context.Background()
+	service := NewService(newMemoryRepository(), nil)
+	writer := actor("writer", "resource:write", "task:claim", "task:transition", "task:read")
+	for _, tc := range []struct {
+		name, input, want string
+		invalid           bool
+	}{
+		{"optional", "", "", false},
+		{"whitespace", "  ", "", false},
+		{"trim", "  M8/wave:1.a-b_c  ", "M8/wave:1.a-b_c", false},
+		{"maximum", strings.Repeat("a", 128), strings.Repeat("a", 128), false},
+		{"too long", strings.Repeat("a", 129), "", true},
+		{"leading punctuation", "-wave", "", true},
+		{"space", "wave one", "", true},
+		{"comma", "wave,one", "", true},
+		{"unicode", "wave-é", "", true},
+		{"control", "wave\n1", "", true},
+		{"delete", "wave\x7f", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := domain.Task{Base: domain.Base{ID: tc.name}, Title: "Gate", Status: "ready", WaveID: tc.input, Gate: true}
+			result, err := service.Create(ctx, writer, domain.ResourceTask, "project", "create-"+tc.name, task, "")
+			if tc.invalid {
+				var validation ValidationError
+				if !errors.As(err, &validation) {
+					t.Fatalf("expected validation error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := decode[domain.Task](t, result.Resource)
+			if stored.WaveID != tc.want || !stored.Gate {
+				t.Fatalf("wave metadata = %+v", stored)
+			}
+			if tc.want == "" && strings.Contains(string(result.Resource), `"wave_id"`) {
+				t.Fatal("empty wave was not omitted")
+			}
+			claimed, err := service.ClaimTask(ctx, writer, "project", tc.name, "claim-"+tc.name, 1, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			transitioned, err := service.TransitionTask(ctx, writer, "project", tc.name, "working", "", "work-"+tc.name, decode[domain.Task](t, claimed.Resource).Version, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored = decode[domain.Task](t, transitioned.Resource)
+			if stored.WaveID != tc.want || !stored.Gate {
+				t.Fatalf("transition lost wave metadata: %+v", stored)
+			}
+		})
+	}
+	if _, err := service.Create(ctx, writer, domain.ResourceTask, "project", "bad-type", map[string]any{"id": "bad", "wave_id": 123}, ""); err == nil {
+		t.Fatal("non-string wave_id accepted")
+	}
+}

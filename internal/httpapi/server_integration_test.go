@@ -940,19 +940,27 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 			t.Fatalf("expected denial for unauthorized project_id, got %s", body)
 		}
 
-		createResp := mcpCall(t, mcpURL, headers, 604, "create_task", `{"project_id":"`+projectB+`","title":"Wave 3 gate","priority":"high","status":"ready","idempotency_key":"multi-create-b"}`)
+		createResp := mcpCall(t, mcpURL, headers, 604, "create_task", `{"project_id":"`+projectB+`","title":"Wave 3 gate","priority":"high","status":"ready","wave_id":"  M8/wave-3  ","gate":true,"idempotency_key":"multi-create-b"}`)
 		if createResp.StatusCode != http.StatusOK {
 			t.Fatalf("multi create_task status=%d body=%s", createResp.StatusCode, readBody(createResp))
 		}
-		if body := readBody(createResp); !strings.Contains(body, `"Wave 3 gate"`) || strings.Contains(body, `"isError":true`) {
+		if body := readBody(createResp); !strings.Contains(body, `"Wave 3 gate"`) || !strings.Contains(body, `"wave_id":"M8/wave-3"`) || !strings.Contains(body, `"gate":true`) || strings.Contains(body, `"isError":true`) {
 			t.Fatalf("unexpected multi create_task body=%s", body)
+		}
+
+		invalidWaveResp := mcpCall(t, mcpURL, headers, 610, "create_task", `{"project_id":"`+projectB+`","title":"Invalid wave","wave_id":"bad wave","gate":true,"idempotency_key":"invalid-wave"}`)
+		if invalidWaveResp.StatusCode != http.StatusOK {
+			t.Fatalf("invalid wave response status=%d", invalidWaveResp.StatusCode)
+		}
+		if body := readBody(invalidWaveResp); !strings.Contains(body, `"isError":true`) || !strings.Contains(body, "wave_id") {
+			t.Fatalf("invalid wave accepted: %s", body)
 		}
 
 		listBResp := mcpCall(t, mcpURL, headers, 605, "list_tasks", `{"project_id":"`+projectB+`"}`)
 		if listBResp.StatusCode != http.StatusOK {
 			t.Fatalf("multi list_tasks B status=%d body=%s", listBResp.StatusCode, readBody(listBResp))
 		}
-		if body := readBody(listBResp); !strings.Contains(body, `"Wave 3 gate"`) {
+		if body := readBody(listBResp); !strings.Contains(body, `"Wave 3 gate"`) || !strings.Contains(body, `"wave_id":"M8/wave-3"`) || !strings.Contains(body, `"gate":true`) {
 			t.Fatalf("expected task in projectB, got %s", body)
 		}
 

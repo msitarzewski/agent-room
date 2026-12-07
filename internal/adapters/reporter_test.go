@@ -254,3 +254,150 @@ func TestReporterSupportsExtendedRuntimesAndDriverLineage(t *testing.T) {
 		t.Fatal("control character in parent_session_id accepted")
 	}
 }
+
+func TestCockpitLaneNormalization(t *testing.T) {
+	defaults := reportFixture(t, "http://127.0.0.1:9091")
+	lane := CockpitLane{Runtime: "claude", AgentID: "worker", InstanceID: "instance", DisplayName: "Worker", SessionID: "native-session", DriverAgentID: "driver", ParentSessionID: "parent", RunID: "run", TaskID: "task", Summary: "Working on task"}
+	for _, tc := range []struct {
+		state, agent, session, run string
+	}{
+		{"working", "active", "active", "running"},
+		{"needs-you", "blocked", "active", "blocked"},
+		{"needs_input", "blocked", "active", "blocked"},
+		{"blocked", "blocked", "active", "blocked"},
+		{"idle", "idle", "idle", "idle"},
+		{"done", "idle", "idle", "completed"},
+		{"exited", "disconnected", "closed", "completed"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			lane.CockpitState = tc.state
+			opts, err := lane.Normalize(defaults)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.AgentStatus != tc.agent || opts.SessionStatus != tc.session || opts.RunStatus != tc.run ||
+				opts.ProjectID != defaults.ProjectID || opts.DriverAgentID != lane.DriverAgentID ||
+				opts.ParentSessionID != lane.ParentSessionID || opts.TaskID != lane.TaskID ||
+				opts.Summary != lane.Summary || opts.TokenFile != defaults.TokenFile || opts.AdapterURL != defaults.AdapterURL ||
+				filepath.Dir(opts.StateDir) != defaults.StateDir || opts.Timeout != 5*time.Second {
+				t.Fatalf("normalized report = %+v", opts)
+			}
+		})
+	}
+	lane.CockpitState = "working"
+	lane.AgentStatus, lane.SessionStatus, lane.RunStatus = "idle", "closed", "failed"
+	lane.ProjectID, lane.StateDir, lane.TokenFile, lane.AdapterURL, lane.Timeout = "other", defaults.StateDir, "other-token", "http://localhost:9091", "10s"
+	opts, err := lane.Normalize(defaults)
+	if err != nil || opts.AgentStatus != "idle" || opts.SessionStatus != "closed" || opts.RunStatus != "failed" ||
+		opts.ProjectID != "other" || opts.StateDir != lane.StateDir || opts.TokenFile != lane.TokenFile ||
+		opts.AdapterURL != lane.AdapterURL || opts.Timeout != 10*time.Second {
+		t.Fatalf("overrides = %+v, %v", opts, err)
+	}
+	for _, mutate := range []func(*CockpitLane){
+		func(l *CockpitLane) { l.CockpitState = "unknown" },
+		func(l *CockpitLane) { l.SessionID = "" },
+		func(l *CockpitLane) { l.Timeout = "invalid" },
+		func(l *CockpitLane) { l.AgentStatus = "unknown" },
+		func(l *CockpitLane) { l.RunID = "" },
+	} {
+		changed := lane
+		mutate(&changed)
+		if _, err := changed.Normalize(defaults); err == nil {
+			t.Fatal("invalid lane accepted")
+		}
+	}
+	lane.RunID, lane.RunStatus, lane.TaskID, lane.Summary = "", "", "", ""
+	if opts, err := lane.Normalize(defaults); err != nil || opts.RunStatus != "" {
+		t.Fatalf("presence-only lane invented a run: %+v, %v", opts, err)
+	}
+}
+
+func TestBatchReportDeliversIndependentLanes(t *testing.T) {
+	type event struct {
+		Type    string         `json:"type"`
+		Payload map[string]any `json:"payload"`
+	}
+	type envelope struct {
+		Events []event `json:"events"`
+	}
+	bodies := make(chan envelope, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body envelope
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Query().Get("project_id") != "project" || r.Header.Get("Authorization") != "Bearer fixture-token" {
+			t.Error("report did not reuse authorization defaults")
+		}
+		bodies <- body
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	defaults := reportFixture(t, server.URL)
+	first := `{"runtime":"codex","agent_id":"worker-a","instance_id":"a","display_name":"Worker A","session_id":"session-a","driver_agent_id":"driver","parent_session_id":"parent","cockpit_state":"needs-you","run_id":"run","task_id":"task","summary":"Awaiting input"}`
+	second := `{"runtime":"claude","agent_id":"worker-b","instance_id":"b","display_name":"Worker B","session_id":"session-b","cockpit_state":"exited"}`
+	// Exact limit with whitespace and no final newline is permitted.
+	second += strings.Repeat(" ", maxCockpitLineBytes-len(second))
+	results, err := BatchReport(strings.NewReader(first+"\n"+second), defaults)
+	if err != nil || len(results) != 2 || results[0].Delivered != 1 || results[1].Delivered != 1 || results[1].Line != 2 {
+		t.Fatalf("batch = %+v, %v", results, err)
+	}
+	a, b := <-bodies, <-bodies
+	if len(a.Events) != 3 || a.Events[0].Payload["status"] != "blocked" ||
+		a.Events[1].Payload["status"] != "active" || a.Events[2].Payload["status"] != "blocked" ||
+		a.Events[2].Payload["task_id"] != "task" || a.Events[2].Payload["summary"] != "Awaiting input" ||
+		a.Events[2].Payload["parent_session_id"] != "parent" || a.Events[0].Payload["driver_agent_id"] != "driver" ||
+		len(b.Events) != 2 || b.Events[0].Payload["status"] != "disconnected" || b.Events[1].Payload["status"] != "closed" {
+		t.Fatalf("unexpected metadata: %+v %+v", a, b)
+	}
+	// Same lanes reuse their durable queues on subsequent batches.
+	if results, err = BatchReport(strings.NewReader(first+"\n"+second), defaults); err != nil || len(results) != 2 {
+		t.Fatalf("repeat batch = %+v, %v", results, err)
+	}
+	entries, err := os.ReadDir(defaults.StateDir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected two independent queues, got %v, %v", entries, err)
+	}
+}
+
+func TestBatchReportRejectsInvalidJSONL(t *testing.T) {
+	defaults := reportFixture(t, "http://127.0.0.1:9091")
+	for _, tc := range []struct{ input, want string }{
+		{`{invalid`, "invalid cockpit JSON"},
+		{`null`, "invalid cockpit JSON"},
+		{`[]`, "invalid cockpit JSON"},
+		{`{} {}`, "invalid cockpit JSON"},
+		{`{"unexpected":"private-body"}`, "invalid cockpit JSON"},
+		{`{"cockpit_state":"unknown"}`, "unknown cockpit_state"},
+		{strings.Repeat(" ", maxCockpitLineBytes+1), "32 KiB"},
+		{strings.Repeat(" ", maxCockpitLineBytes+100), "32 KiB"},
+	} {
+		results, err := BatchReport(strings.NewReader(tc.input), defaults)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "line 1") ||
+			strings.Contains(err.Error(), "private-body") || len(results) != 0 {
+			t.Fatalf("batch = %+v, %v; want %s", results, err, tc.want)
+		}
+	}
+	defaults.RetryOnly = true
+	if _, err := BatchReport(strings.NewReader(""), defaults); err == nil {
+		t.Fatal("batch accepted retry-only")
+	}
+}
+
+func TestBatchReportPreservesPendingQueueAndContinues(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer server.Close()
+	defaults := reportFixture(t, server.URL)
+	lane := `{"runtime":"codex","agent_id":"worker","instance_id":"instance","display_name":"Worker","session_id":"session","cockpit_state":"working"}`
+	results, err := BatchReport(strings.NewReader(lane+"\n"+lane), defaults)
+	if err == nil || len(results) != 2 || results[0].Pending != 1 || results[1].Pending != 2 || results[0].Error == "" {
+		t.Fatalf("pending batch = %+v, %v", results, err)
+	}
+	if err := os.Chmod(defaults.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	results, err = BatchReport(strings.NewReader(lane), defaults)
+	if err == nil || len(results) != 1 || results[0].Error == "" {
+		t.Fatalf("unsafe batch state root accepted: %+v, %v", results, err)
+	}
+}

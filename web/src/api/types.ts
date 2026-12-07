@@ -115,6 +115,10 @@ export interface Task extends Versioned {
   review_state?: "not_requested" | "requested" | "approved" | "rejected";
   approval_state?: "not_required" | "pending" | "approved" | "rejected";
   blocked_reason?: string;
+  /** Optional multi-agent wave grouping; empty or absent means the task is not part of a wave. */
+  wave_id?: string;
+  /** Marks a hard engineering gate whose evidence and approval decide the wave's go/no-go. */
+  gate?: boolean;
   source_status?: string;
   source_observed_at?: string;
   source_observation?: {
