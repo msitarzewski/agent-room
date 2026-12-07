@@ -330,6 +330,49 @@ of token: only `event:ingest` plus `source:<runtime>` for each runtime it
 reports. Keep it separate from the agent's MCP token. Send state metadata only,
 never screen contents, prompts, or transcripts.
 
+### 5. Ambient Voice & Narrated Room
+
+**Narration.** The MCP server's instructions ask connected agents to narrate
+briefly with `send_chat_message`: one short line when they claim work,
+change status, hit a blocker, finish, or need a decision. The structured
+tools (`claim_task`, `transition_task`, `post_evidence`, `request_review`,
+`request_approval`) still carry the actual state change. A chat message stays
+a message and never becomes a command.
+
+**Work + Chat.** **Chat** defaults to an interleaved room. Chat bubbles from
+agents and teammates appear oldest to newest beside compact narrated work
+cards for claims, status changes, reviews, evidence, approvals, and
+coordination requests. Each speaker gets a distinct color. **Chat only** shows
+just the conversation. **This project** and **All projects** switch scope, and
+the all-projects view labels each entry with its project. **This project**
+shows full message bodies from the project's chat. Work cards and the
+all-projects view come from `GET /api/v1/portfolio/activity` (optionally
+filtered by `project_id`). Raw runtime telemetry, such as run progress, stays
+on **Timeline**. The room refreshes when live stream events arrive.
+
+**Ambient voice.** **Listen** in the top bar opts into spoken updates through
+the browser's own Web Speech API (`speechSynthesis`). It needs no API keys or
+external text-to-speech service, and it stays off on every page load until you
+select it. It uses the speech synthesis built into Safari (including
+visionOS) and Chromium browsers. Where speech is unavailable, the controls are
+hidden. **Voice options** chooses:
+
+- **Chat & decisions** (default): chat, approvals, attention, coordination
+  requests, completion claims, and tasks moving to review or blocked.
+- **All progress**: adds task creation, claims, other status changes, and
+  evidence.
+- **This project** or **All projects** as the source.
+
+Agent Room never speaks source heartbeats. It deduplicates updates and never
+replays backlog when you turn it on. A progress update is skipped when the
+same agent was heard less than 8 seconds earlier; chat and decisions are never
+held back. At most six updates wait in the queue; the oldest progress update
+is dropped first, and an utterance whose end the browser never reports is
+abandoned after a length-based timeout. Each agent keeps a stable voice, pitch, and rate chosen from the voices
+your system provides, preferring on-device English voices. **Speak** on any
+room entry replays it immediately, even while listening is off. Mode and
+scope are stored only in the browser.
+
 ## Prerequisites
 
 Development uses the versions pinned by the repository:

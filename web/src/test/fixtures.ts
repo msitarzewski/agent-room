@@ -8,6 +8,7 @@ import type {
   Claim,
   Evidence,
   HealthSnapshot,
+  PortfolioActivityItem,
   ProjectBrief,
   Run,
   SemanticEvent,
@@ -193,6 +194,31 @@ export const projectBrief: ProjectBrief = {
   recommended_actions: ["Triage open attention items"],
   generated_at: "2026-07-27T12:00:00Z",
 };
+
+const activityBase = { project_id: "project_alpha", project_name: "Agent Room" };
+
+/** Server-shaped portfolio activity, newest first, including one item from another project. */
+export const roomActivity: PortfolioActivityItem[] = [
+  {
+    ...activityBase, id: "activity_beta_chat", cursor: 58, project_id: "project_beta", project_name: "Beta Lab",
+    type: "chat_message.created", subject_type: "chat_message", subject_id: "message_beta", actor_id: "agent_antigravity",
+    occurred_at: "2026-07-27T12:05:00Z", summary: "Beta lane is green; handing off the release notes.",
+  },
+  {
+    ...activityBase, id: "activity_evidence", cursor: 57, type: "evidence.created", subject_type: "evidence",
+    subject_id: "evidence_1", actor_id: "agent_codex", occurred_at: "2026-07-27T12:04:00Z", kind: "test_result",
+    summary: "All 145 API tests pass", task_id: "task_1",
+  },
+  {
+    ...activityBase, id: "activity_review", cursor: 56, type: "task.review", subject_type: "task", subject_id: "task_1",
+    actor_id: "agent_claude", occurred_at: "2026-07-27T12:03:00Z", title: "Wave 3 API gate", status: "review", task_id: "task_1",
+  },
+  {
+    ...activityBase, id: "activity_pip_chat", cursor: 55, type: "chat_message.created", subject_type: "chat_message",
+    subject_id: "message_1", actor_id: "agent_pip", occurred_at: "2026-07-27T12:01:00Z",
+    summary: "I found one review that needs your attention.",
+  },
+];
 
 export const endpointItems: Record<string, unknown[]> = {
   "/api/v1/projects": [{

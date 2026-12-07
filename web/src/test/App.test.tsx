@@ -7,6 +7,9 @@ import { AuthProvider, safeLoginReturnTo } from "../auth/AuthContext";
 import { api } from "../api/client";
 import type { PortfolioActivityItem, Project, ProjectBrief, SemanticEvent } from "../api/types";
 import { STREAM_REFRESH_DELAY } from "../stream/StreamContext";
+import { VOICE_POLL_INTERVAL } from "../voice/VoiceContext";
+import { VOICE_STORAGE_KEY } from "../voice/voiceEngine";
+import { installSpeech } from "./speech";
 import {
   artifact,
   approval,
@@ -15,7 +18,9 @@ import {
   budget,
   endpointItems,
   health,
+  pipMessage,
   projectBrief,
+  roomActivity,
   run,
   semanticEvent,
   task,
@@ -76,8 +81,10 @@ function mockApi(options: FetchOptions = {}) {
       return Promise.resolve(Response.json({ items: options.projects }));
     }
     if (url.pathname === "/api/v1/portfolio/activity") {
+      const scopedProject = url.searchParams.get("project_id");
+      const items = options.empty ? [] : (options.portfolioActivity ?? roomActivity);
       return Promise.resolve(Response.json({
-        items: options.empty ? [] : (options.portfolioActivity ?? []),
+        items: scopedProject ? items.filter((item) => item.project_id === scopedProject) : items,
         since: semanticEvent.occurred_at,
       }));
     }
@@ -672,17 +679,54 @@ describe("Agent Room application", () => {
   });
 
   it("renders untrusted chat payload as inert text", async () => {
+    const user = userEvent.setup();
+    const hostile = '<img src=x onerror="window.__pwned=true"><script>alert(1)</script>';
     const previous = endpointItems["/api/v1/chat/messages"];
     endpointItems["/api/v1/chat/messages"] = [{
       ...(previous?.[0] as object),
       id: "message_xss",
-      body: '<img src=x onerror="window.__pwned=true"><script>alert(1)</script>',
+      body: hostile,
     }];
-    await renderPath("/chat");
+    const activity = roomActivity.map((item) => item.id === "activity_pip_chat" ? { ...item, summary: hostile } : item.id === "activity_review" ? { ...item, title: hostile } : item);
+    await renderPath("/chat", { portfolioActivity: activity });
+    expect((await screen.findAllByText(/<img src=x/)).length).toBe(2);
+    expect(document.querySelector(".chat-log img, .chat-log script")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Chat only" }));
     expect(await screen.findByText(/<img src=x/)).toBeInTheDocument();
     expect(document.querySelector(".chat-message img")).toBeNull();
     expect(document.querySelector(".chat-message script")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "All projects" }));
+    const portfolioChat = await screen.findByRole("region", { name: "Room messages" });
+    expect(await within(portfolioChat).findByText(/<img src=x/)).toBeInTheDocument();
+    expect(document.querySelector(".chat-log img, .chat-log script")).toBeNull();
     endpointItems["/api/v1/chat/messages"] = previous ?? [];
+  });
+
+  it("keeps full project chat bodies and leaves raw runtime telemetry out of the room", async () => {
+    const user = userEvent.setup();
+    const previous = endpointItems["/api/v1/chat/messages"];
+    const longBody = `Release checklist:\n- migrate the schema\n- verify the gate\n${"Detail. ".repeat(60)}End of note.`;
+    endpointItems["/api/v1/chat/messages"] = [{ ...pipMessage, id: "message_long", author_id: "agent_codex", body: longBody }];
+    const telemetry = (id: string, type: string, cursor: number): PortfolioActivityItem => ({
+      ...roomActivity[1]!, id, cursor, type, subject_type: "run", subject_id: "run_1", kind: undefined, summary: `Codex ${type}`,
+    });
+    const feed = [telemetry("activity_run_progress", "run.progressed", 60), telemetry("activity_evidence_observed", "evidence.observed", 59), ...roomActivity];
+    try {
+      const { container } = await renderPath("/chat", { portfolioActivity: feed });
+      const room = await screen.findByRole("region", { name: "Room conversation and narrated work" });
+      const bubble = await within(room).findByText((_, element) => element?.tagName === "P" && element.textContent === longBody);
+      expect(bubble.closest(".chat-message")).toHaveTextContent("assistant");
+      expect(room.textContent).not.toMatch(/run\.progressed|evidence\.observed/);
+      expect(container.querySelectorAll(".room-work")).toHaveLength(2);
+
+      await user.click(screen.getByRole("button", { name: "All projects" }));
+      const portfolioRoom = await screen.findByRole("region", { name: "Room conversation and narrated work" });
+      await within(portfolioRoom).findByText("Beta lane is green; handing off the release notes.");
+      expect(portfolioRoom.textContent).not.toMatch(/run\.progressed|evidence\.observed/);
+      expect(container.querySelectorAll(".room-work")).toHaveLength(2);
+    } finally {
+      endpointItems["/api/v1/chat/messages"] = previous ?? [];
+    }
   });
 
   it("renders resolved, read-only, degraded, exhausted, and untrusted edge states honestly", async () => {
@@ -1074,5 +1118,175 @@ describe("Agent Room application", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Beta Active" })).toBeInTheDocument();
     expect(window.location.pathname).toBe("/workspace");
     expect(window.location.search).toBe("?project=project_beta&task=task-7");
+  });
+
+  it("interleaves narrated work with chat and switches between room views and scopes", async () => {
+    const user = userEvent.setup();
+    const { container, calls } = await renderPath("/chat");
+    const room = await screen.findByRole("region", { name: "Room conversation and narrated work" });
+    const text = () => room.textContent ?? "";
+    await within(room).findByText("I found one review that needs your attention.");
+    expect(within(room).getByText(/moved Wave 3 API gate to review/)).toBeInTheDocument();
+    expect(within(room).getByText(/posted test result evidence: All 145 API tests pass/)).toBeInTheDocument();
+    expect(text().indexOf("I found one review")).toBeLessThan(text().indexOf("Wave 3 API gate"));
+    expect(text().indexOf("Wave 3 API gate")).toBeLessThan(text().indexOf("All 145 API tests"));
+    expect(within(room).queryByText(/Beta lane is green/)).not.toBeInTheDocument();
+    expect(container.querySelectorAll(".room-work")).toHaveLength(2);
+    expect(container.querySelector(".room-work--attention")).toHaveTextContent("Wave 3 API gate");
+    expect(container.querySelector(".room-work--evidence")).toHaveTextContent("All 145 API tests");
+    expect(screen.getByRole("button", { name: "Work + Chat" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "This project" })).toHaveAttribute("aria-pressed", "true");
+    const roomCall = calls.find((call) => call.url === "/api/v1/portfolio/activity");
+    expect(Object.fromEntries(roomCall?.params ?? [])).toEqual({ window: "7d", limit: "60", project_id: "project_alpha" });
+    expect(screen.getByText(/One room for the whole fleet: Claude, Codex, Antigravity, Pip/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Speak/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Ambient voice" })).not.toBeInTheDocument();
+    expect((await axe(container)).violations).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "All projects" }));
+    const portfolioRoom = await screen.findByRole("region", { name: "Room conversation and narrated work" });
+    expect(await within(portfolioRoom).findByText("Beta lane is green; handing off the release notes.")).toBeInTheDocument();
+    expect(within(portfolioRoom).getByText("Beta Lab")).toHaveClass("room-project");
+    expect(calls.filter((call) => call.url === "/api/v1/portfolio/activity").at(-1)?.params.has("project_id")).toBe(false);
+    expect(screen.getByText(/Posts to Agent Room\./)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Chat only" }));
+    const chats = await screen.findByRole("region", { name: "Room messages" });
+    await within(chats).findByText(/Beta lane is green/);
+    expect(within(chats).queryByText(/Wave 3 API gate/)).not.toBeInTheDocument();
+    expect(container.querySelectorAll(".room-work")).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "This project" }));
+    await waitFor(() => expect(within(screen.getByRole("region", { name: "Room messages" })).queryByText(/Beta lane/)).not.toBeInTheDocument());
+    expect(await screen.findByText("Pip · Hermes agent")).toBeInTheDocument();
+    expect(calls.some((call) => call.url === "/api/v1/chat/messages" && call.init?.method !== "POST")).toBe(true);
+    expect((await axe(container)).violations).toEqual([]);
+  });
+
+  it("speaks room entries on demand and runs opt-in ambient voice from the top bar", async () => {
+    const speech = installSpeech();
+    try {
+      const user = userEvent.setup();
+      const { container, calls } = await renderPath("/chat");
+      await screen.findByText("I found one review that needs your attention.");
+      const controls = screen.getByRole("group", { name: "Ambient voice" });
+      const toggle = within(controls).getByRole("button", { name: "Listen" });
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
+      expect(within(controls).queryByText("Voice options")).not.toBeInTheDocument();
+      expect(speech.spoken).toHaveLength(0);
+
+      await user.click(screen.getByRole("button", { name: "Speak Claude's update" }));
+      expect(speech.last()?.text).toBe("Claude moved Wave 3 API gate to review.");
+      expect(within(controls).getByText("Claude")).toHaveClass("voice-now");
+      await user.click(screen.getByRole("button", { name: "Speak Pip's message" }));
+      expect(speech.last()?.text).toBe("Pip in Agent Room: I found one review that needs your attention.");
+      await user.click(screen.getByRole("button", { name: "Test Codex voice" }));
+      expect(speech.last()?.text).toBe("This is Codex, speaking in Agent Room.");
+      expect(speech.synth.cancel).toHaveBeenCalledTimes(2);
+      await user.click(within(controls).getByRole("button", { name: "Skip" }));
+      expect(within(controls).queryByRole("button", { name: "Skip" })).not.toBeInTheDocument();
+      expect(calls.some((call) => call.url === "/api/v1/portfolio/activity" && call.params.get("window") === "24h")).toBe(false);
+
+      await user.click(toggle);
+      expect(within(controls).getByRole("button", { name: "Listen" })).toHaveAttribute("aria-pressed", "true");
+      expect(speech.last()?.text).toBe("Ambient voice on.");
+      expect(within(controls).getByText("Agent Room")).toHaveClass("voice-now");
+      await waitFor(() => expect(calls.some((call) => call.url === "/api/v1/portfolio/activity" &&
+        call.params.get("window") === "24h" && call.params.get("limit") === "20" && call.params.get("project_id") === "project_alpha")).toBe(true));
+      // Let the first feed page land: it primes the engine, so everything up to its newest cursor counts as heard.
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      act(() => speech.finish());
+      expect(within(controls).getByText("Listening")).toHaveClass("voice-now");
+
+      const socket = sockets().at(-1);
+      act(() => socket?.emitOpen());
+      const frame = (id: string, type: string, actor: string, resource: Record<string, unknown>, cursor = 100) => {
+        const occurred = new Date().toISOString();
+        return { cursor, type, occurred_at: occurred, data: {
+          id, cursor, project_id: "project_alpha", type, subject_type: type.split(".")[0], subject_id: id,
+          actor_id: actor, occurred_at: occurred, payload: { resource },
+        } };
+      };
+      const spokenBefore = speech.spoken.length;
+      act(() => socket?.emitMessage(frame("event_replayed", "chat_message.created", "agent_codex", { body: "Replayed history" }, 50)));
+      act(() => socket?.emitMessage(frame("event_observed", "agent.observed", "agent_claude", { status: "active" })));
+      act(() => socket?.emitMessage(frame("event_own", "chat_message.created", "human_operator", { body: "My own note" })));
+      act(() => socket?.emitMessage(frame("event_progress", "task.working", "agent_claude", { title: "Wave 3 API gate" })));
+      expect(speech.spoken).toHaveLength(spokenBefore);
+      act(() => socket?.emitMessage(frame("event_live", "chat_message.created", "agent_codex", { body: "Lane 2 is ready for review." })));
+      expect(speech.last()?.text).toBe("Codex in Agent Room: Lane 2 is ready for review.");
+      act(() => socket?.emitMessage(frame("event_live", "chat_message.created", "agent_codex", { body: "Lane 2 is ready for review." })));
+      expect(speech.spoken).toHaveLength(spokenBefore + 1);
+
+      const menu = within(controls).getByText("Voice options").closest("details");
+      await user.click(within(controls).getByText("Voice options"));
+      expect(menu).toHaveProperty("open", true);
+      await user.click(screen.getByRole("heading", { name: "Chat" }));
+      expect(menu).toHaveProperty("open", false);
+      await user.click(within(controls).getByText("Voice options"));
+      await user.click(within(controls).getByRole("button", { name: "Chat & decisions" }));
+      await user.keyboard("{Escape}");
+      expect(menu).toHaveProperty("open", false);
+      expect(within(controls).getByText("Voice options")).toHaveFocus();
+      await user.click(within(controls).getByText("Voice options"));
+      await user.keyboard("a");
+      await user.click(document.body);
+      await user.click(within(controls).getByText("Voice options"));
+      await user.click(within(controls).getByRole("button", { name: "All progress" }));
+      await user.click(within(controls).getByRole("button", { name: "All projects" }));
+      expect(within(controls).getByRole("button", { name: "All progress" })).toHaveAttribute("aria-pressed", "true");
+      expect(JSON.parse(localStorage.getItem(VOICE_STORAGE_KEY) ?? "{}")).toEqual({ mode: "all", scope: "all", overrides: {} });
+      await waitFor(() => expect(calls.filter((call) => call.url === "/api/v1/portfolio/activity" && call.params.get("window") === "24h").at(-1)?.params.has("project_id")).toBe(false));
+      expect((await axe(container)).violations).toEqual([]);
+
+      await user.click(within(controls).getByRole("button", { name: "Stop speaking" }));
+      expect(within(controls).getByRole("button", { name: "Stop speaking" })).toBeDisabled();
+      const lastPoll = calls.filter((call) => call.url === "/api/v1/portfolio/activity" && call.params.get("window") === "24h").at(-1);
+      await user.click(within(controls).getByRole("button", { name: "Mute" }));
+      expect(within(controls).getByRole("button", { name: "Listen" })).toHaveAttribute("aria-pressed", "false");
+      expect(lastPoll?.init?.signal?.aborted).toBe(true);
+      expect(within(controls).queryByText("Voice options")).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      speech.restore();
+    }
+  });
+
+  it("polls recent activity every 15 seconds only while ambient voice is listening", async () => {
+    const speech = installSpeech();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const feed = [...roomActivity];
+      await renderPath("/", { portfolioActivity: feed });
+      await screen.findByRole("heading", { name: "What needs you now" });
+      const poll = vi.spyOn(api, "portfolioActivity");
+      const polls = () => poll.mock.calls.filter(([window]) => window === "24h");
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_POLL_INTERVAL * 2); });
+      expect(polls()).toHaveLength(0);
+
+      poll.mockRejectedValueOnce(new Error("Activity feed offline"));
+      await user.click(screen.getByRole("button", { name: "Listen" }));
+      await waitFor(() => expect(polls()).toHaveLength(1));
+      act(() => speech.finish());
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_POLL_INTERVAL); });
+      await waitFor(() => expect(polls()).toHaveLength(2));
+      expect(polls()[1]).toEqual(["24h", 20, expect.any(AbortSignal), "project_alpha"]);
+      feed.unshift({
+        ...roomActivity[3]!, id: "activity_fresh", cursor: 77, actor_id: "agent_claude",
+        occurred_at: new Date().toISOString(), summary: "Gate evidence is attached.",
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_POLL_INTERVAL); });
+      await waitFor(() => expect(polls()).toHaveLength(3));
+      await waitFor(() => expect(speech.texts()).toEqual(["Ambient voice on.", "Claude in Agent Room: Gate evidence is attached."]));
+
+      await user.click(screen.getByRole("button", { name: "Listen", pressed: true }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_POLL_INTERVAL * 3); });
+      expect(polls()).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+      cleanup();
+      speech.restore();
+    }
   });
 });

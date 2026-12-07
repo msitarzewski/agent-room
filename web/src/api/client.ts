@@ -130,9 +130,11 @@ export const api = {
     window: PortfolioActivityWindow = "7d",
     limit = 40,
     signal?: AbortSignal,
+    projectId?: string,
     cursor?: number,
   ) => {
     const params = new URLSearchParams({ window, limit: String(limit) });
+    if (projectId) params.set("project_id", projectId);
     if (cursor !== undefined) params.set("cursor", String(cursor));
     const value = await request<PortfolioActivityPage | null>(`/portfolio/activity?${params.toString()}`, { signal });
     return {

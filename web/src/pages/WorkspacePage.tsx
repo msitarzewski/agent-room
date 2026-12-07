@@ -6,6 +6,7 @@ import { ActionFeedback, RelativeTime, SourceFreshness, StatusPill, hasCapabilit
 import { useStream } from "../stream/StreamContext";
 import { loadPortfolio, PORTFOLIO_PAGE_SIZE, portfolioRegions, portfolioSignals, projectRegion, taskWaveId, waveRollups, type PortfolioEntry, type PortfolioRegion, type PortfolioSignal } from "../workspace/data";
 import { useWorkspace } from "../workspace/useWorkspace";
+import { activityKindLabel } from "../voice/voiceEngine";
 
 const SceneCanvas = lazy(() => import("../workspace/SceneCanvas").then(({ SceneCanvas }) => ({ default: SceneCanvas })));
 
@@ -46,19 +47,6 @@ const ACTIVITY_WINDOWS: { value: PortfolioActivityWindow; label: string }[] = [
   { value: "7d", label: "7d" },
   { value: "30d", label: "30d" },
 ];
-
-function activityKindLabel(item: PortfolioActivityItem): string {
-  if (item.type === "evidence.created") return item.kind ? `evidence · ${item.kind}` : "evidence";
-  if (item.type === "chat_message.created") return "chat";
-  if (item.type === "task.transitioned") return item.status ? `task → ${item.status}` : "task transition";
-  if (item.type === "task.created") return "task created";
-  if (item.type === "task.claimed") return "task claimed";
-  if (item.type === "task.observed") return "source task";
-  if (item.type.startsWith("coordination_request.")) return item.kind ? `request · ${item.kind}` : "request";
-  if (item.type.startsWith("approval.")) return "approval";
-  if (item.type.startsWith("claim.")) return "review";
-  return item.type.replace(/[._]/g, " ");
-}
 
 export interface WorkspacePageProps {
   mode?: "portfolio" | "project";
