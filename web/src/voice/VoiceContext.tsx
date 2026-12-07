@@ -1,0 +1,95 @@
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { api } from "../api/client";
+import type { PortfolioActivityItem, StreamMessage } from "../api/types";
+import { useAuth } from "../auth/AuthContext";
+import { STREAM_EVENT } from "../stream/StreamContext";
+import { activityFromStream, VoiceEngine, type VoiceMode, type VoiceScope, type VoiceSnapshot } from "./voiceEngine";
+
+export const VOICE_POLL_INTERVAL = 15_000;
+
+interface VoiceContextValue extends VoiceSnapshot {
+  setEnabled: (enabled: boolean) => void;
+  setMode: (mode: VoiceMode) => void;
+  setScope: (scope: VoiceScope) => void;
+  setVoiceOverride: (actorId: string, voiceURI: string | null) => void;
+  speakNow: (item: PortfolioActivityItem) => boolean;
+  testVoice: (actorId: string) => boolean;
+  skip: () => void;
+  stop: () => void;
+}
+
+const VoiceContext = createContext<VoiceContextValue | null>(null);
+
+export function VoiceProvider({ children }: { children: ReactNode }) {
+  const { projectId, projects, session } = useAuth();
+  const [engine] = useState(() => new VoiceEngine());
+  const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
+  const selfActorId = session?.user.id ?? null;
+  const { enabled, scope } = snapshot;
+
+  useEffect(() => {
+    engine.attach();
+    return engine.detach;
+  }, [engine]);
+
+  // Live frames cover the active project immediately while listening.
+  useEffect(() => {
+    if (!enabled) return;
+    const names = new Map(projects.map((project) => [project.id, project.name]));
+    const receive = (event: Event) => {
+      const message = (event as CustomEvent<StreamMessage>).detail;
+      if (!message?.project_id) return;
+      const item = activityFromStream(message, names.get(message.project_id) ?? message.project_id);
+      if (item) engine.enqueue(item, { activeProjectId: projectId, selfActorId });
+    };
+    window.addEventListener(STREAM_EVENT, receive);
+    return () => window.removeEventListener(STREAM_EVENT, receive);
+  }, [engine, enabled, projects, projectId, selfActorId]);
+
+  // The portfolio feed covers other projects and stream gaps; it runs only while listening.
+  // Its first page primes the engine, so stream replay and recent history are never read out.
+  useEffect(() => {
+    if (!enabled) return;
+    engine.beginPriming();
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let primed = false;
+    const poll = async () => {
+      try {
+        const page = await api.portfolioActivity("24h", 20, controller.signal, scope === "project" ? projectId ?? undefined : undefined);
+        if (controller.signal.aborted) return;
+        const oldestFirst = [...page.items].reverse();
+        if (primed) oldestFirst.forEach((item) => engine.enqueue(item, { activeProjectId: projectId, selfActorId }));
+        else engine.prime(oldestFirst);
+        primed = true;
+      } catch {
+        // An unavailable feed only delays ambient narration; the next poll retries.
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(() => void poll(), VOICE_POLL_INTERVAL);
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [engine, enabled, scope, projectId, selfActorId]);
+
+  const value = useMemo<VoiceContextValue>(() => ({
+    ...snapshot,
+    setEnabled: engine.setEnabled,
+    setMode: engine.setMode,
+    setScope: (next) => engine.setScope(next, projectId),
+    setVoiceOverride: engine.setVoiceOverride,
+    speakNow: (item) => engine.speakNow(item, { activeProjectId: projectId }),
+    testVoice: engine.testVoice,
+    skip: engine.skip,
+    stop: engine.stop,
+  }), [snapshot, engine, projectId]);
+  return <VoiceContext.Provider value={value}>{children}</VoiceContext.Provider>;
+}
+
+export function useVoice(): VoiceContextValue {
+  const value = useContext(VoiceContext);
+  if (!value) throw new Error("useVoice must be used inside VoiceProvider");
+  return value;
+}

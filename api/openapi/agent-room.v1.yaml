@@ -106,6 +106,7 @@ paths:
       summary: List recent non-heartbeat progress events across authorized projects
       tags: [Coordination]
       parameters:
+        - {name: project_id, in: query, description: "Restrict activity to one authorized project; when omitted, include all authorized projects", schema: {type: string, minLength: 1}}
         - {name: window, in: query, description: "Time window to scan (24h, 7d default, or 30d)", schema: {type: string, enum: [24h, 7d, 30d]}}
         - {name: cursor, in: query, description: Exclusive older-page event cursor, schema: {type: integer, format: int64, minimum: 1}}
         - {name: limit, in: query, description: Maximum number of activity items to return (1 to 200), schema: {type: integer, minimum: 1, maximum: 200}}
@@ -115,6 +116,7 @@ paths:
           content: {application/json: {schema: {$ref: "#/components/schemas/PortfolioActivityPage"}}}
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
   /workspace:
     get:
       operationId: getWorkspaceSnapshot
