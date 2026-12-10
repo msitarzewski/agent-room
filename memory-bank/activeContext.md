@@ -1,14 +1,33 @@
 # Active Context
 
-**Last updated:** 2026-11-29
+**Last updated:** 2026-12-10
 
 **State:** DOCS
 
 **Substate:** IDLE
 
-**Task status:** Production shared-host deployment is live and verified on **`b9e1026`** (PRs #8–#12 merged; local workstation hosting retired; daily verified backups and 7-day published outbox auto-pruning active; all 99 Sentry projects and GitHub observations live). Three local coding runtimes (**Antigravity**, **Claude Code**, **Codex**) are wired to the shared multi-project MCP room with per-agent mode-`0600` tokens under gitignored `data/local/agents/` and automatic presence hooks.
+**Task status:** Production shared-host deployment is live and verified on **`4d72c48`** (**Milestone 8** + **Milestone 9** active; PRs #14–#20 merged and deployed; `main` at **`a2fd3dc`** with refreshed [README.md](../README.md) from PR #21). Local coding runtimes (**Antigravity**, **Claude Code**, **Codex**) operate on fleet (`all_except`) tokens with `project:create`, `task:transition`, and `chat_message:write` over `/api/v1/mcp` (26 tools) and narrate live work across active projects.
 
-## Current Milestone & Next Focus (2026-11-29)
+## Current Milestone & Next Focus (2026-12-10)
+
+- **Shipped across PRs #14–#21 (`253b7ad` → `a2fd3dc`)**:
+  - **PR #14 (`253b7ad`)**: Project-scoped `/workspace` and dedicated `/portfolio` dashboard.
+  - **PR #15 (`48fdda5`)**: Migration `0004_fleet_access_and_projects.sql`, default-allow fleet tokens (`all_except` + `agentroomctl project fleet-access`), and MCP `create_project` + `list_participants`.
+  - **PR #16 (`a233c7d`)**: Enforced human-only actors for `completed` and `archived` task transitions.
+  - **PR #17 (`8d2285d`)**: Automatic return to sign-in threshold on `401` HTTP / `4401` WebSocket session expiry.
+  - **PR #18 (`9792923`)**: Migration `0005_portfolio_activity_index.sql`, cross-project **"What landed"** activity feed (`GET /api/v1/portfolio/activity` + MCP `list_portfolio_activity`), and active-first `#project-id` picker.
+  - **PR #19 (`51a6060`, Milestone 8)**: Durable `wave_id` and `gate` on `Task` (API, OpenAPI, MCP `create_task`), **Waves & hard gates** rollups + wave filter on `/tasks`, `/workspace` wave summary + driver-worker lineage, and portable `agentroomctl report --batch-stdin` external terminal-cockpit bridge.
+  - **PR #20 (`4d72c48`, Milestone 9)**: MCP `ServerOptions.Instructions` encouraging concise agent narration pulses via `send_chat_message`, optional `project_id` filter on `/api/v1/portfolio/activity` & MCP, interleaved **Work + Chat** room on `/chat` (full multiline chat bodies, speaker colors, **Speak** replay), and opt-in zero-API-key browser Web Speech **Ambient Voice** (distinct per-agent voices, `Chat & decisions` vs `All progress`, backlog priming, 8s progress cooldown, 6-item queue cap, stuck-utterance watchdog).
+  - **PR #21 (`a2fd3dc`)**: Public `README.md` refresh covering all 26 MCP tools, 12 control-room views, Mermaid architecture diagram, and M8/M9 onboarding.
+- **Completed release checklists**: [Multi-agent waves and cockpit integration](releases/multi-agent-waves.md) (Milestone 8 & Milestone 9 complete and live on `4d72c48`).
+- **Immediate next choices**:
+  1. **Ambient Voice polish & modern neural TTS**: Default Ambient Voice scope to `All projects` (especially on `/portfolio`), filter out robotic macOS Eloquence voices + expose per-agent voice selection/error visibility, and optionally add a server-side OpenAI-compatible `/v1/audio/speech` TTS adapter supporting local neural engines (e.g. Kokoro) or cloud TTS with zero browser API keys.
+  2. Onboard Pip (`agent_pip`, Hermes) with least-privilege hooks, scoped token, and MCP tools once Hermes returns to its primary model.
+  3. Configure encrypted off-host backup replication with a verified restore drill, and complete physical Vision Pro spatial comfort/input/frame-pacing acceptance.
+
+[Latest task record](tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md)
+
+## Late November 2026 Context (PRs #8–#13)
 
 - **Shipped across PRs #8–#12 (`f300a6d` → `b9e1026`)**:
   - PR #8 (`f300a6d`): Sentry `partial`/`complete` age-window fix, heartbeat throttling/coalescing, `agentroomctl doctor` + `service-token expiring`, Attention brief wording, Go `1.26.11` & OSV dependency updates.
@@ -16,14 +35,7 @@
   - PR #10 (`defb225`): Public repository privacy cleanup (personal shared-host scripts moved to gitignored `data/local/ops/`, personal ports/paths scrubbed, Public Repository Privacy Rules codified in `AGENTS.md` and `memory-bank/projectRules.md`) + `agentroomctl` subcommand flag forwarding fix.
   - PR #11 (`85af65a`): Multi-project `/api/v1/mcp` (`list_projects` + optional per-call `project_id` strictly bounded by token allowlist), `create_task` & `request_approval` (run + task/project gate approvals) MCP tools, and `TasksPage` Active work vs. Done-at-source inbox separation.
   - PR #12 (`b9e1026`): Canonical runtime allowlist `domain.IsRuntimeObservationSource` (`codex`, `claude`, `hermes`, `antigravity`, `opencode`, `pi`), optional `driver_agent_id` / `parent_session_id` lineage across domain/CLI/ingestion/projection, and driver-grouped rendering on `WorkersPage` and `SessionsPage`.
-- **Active next release plan**: [Multi-agent waves and cockpit integration](releases/multi-agent-waves.md) — keep Agent Room focused on durable coordination, hard-gate rollups, evidence, and approvals across all projects while external terminal cockpits handle live tab spawning, screen state, and keystroke takeover.
-- **Immediate next choices**:
-  1. Widen local agent tokens beyond `agent-rooms` to additional active projects using multi-project `/api/v1/mcp`.
-  2. Build an optional external terminal-cockpit → Agent Room presence/lineage bridge so live driver/worker trees and exact terminal states stream into `/api/v1/ingest` automatically.
-  3. Build Milestone 8 durable **Wave / Hard-Gate** rollups (grouping gate tasks, owners, evidence, and go/no-go approval cards).
-  4. Onboard Pip (`agent_pip`, Hermes) once off its backup model; complete encrypted off-host backup sync and physical Vision Pro spatial acceptance.
-
-[Latest task record](tasks/2026-11/291126_multi-project-mcp-and-runtime-lineage.md)
+  - [November task record](tasks/2026-11/291126_multi-project-mcp-and-runtime-lineage.md)
 
 ## Earlier November 2026 Context
 

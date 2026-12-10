@@ -1,15 +1,16 @@
 # Multi-agent waves and cockpit integration
 
-**Updated:** 2026-11-29
-**State:** IN PROGRESS — foundation live (`b9e1026`); wave rollups and cockpit bridge next
-**Baseline:** `b9e1026` (PRs #8–#12 merged and live on remote Linux/amd64 host)
+**Updated:** 2026-12-10
+**State:** COMPLETE (Milestone 8 + Milestone 9 live on `4d72c48`; operational follow-ups open)
+**Baseline:** `4d72c48` live on remote Linux/amd64 host (`main` at `a2fd3dc`, PRs #14–#21 merged)
 
 ## Objective
 
 Make heterogeneous multi-agent waves (for example, a lead agent coordinating
 parallel worker agents across multiple repositories, attaching verifiable
-evidence against hard engineering gates, and pausing at a single human go/no-go
-approval card) normal everyday operation in Agent Room.
+evidence against hard engineering gates, narrating milestones in a shared room,
+and pausing at a single human go/no-go approval card) normal everyday operation
+in Agent Room.
 
 Keep a crisp separation of responsibilities:
 - **Agent Room** owns the durable multi-project control plane that survives
@@ -31,11 +32,16 @@ Keep a crisp separation of responsibilities:
 - [x] Support `codex`, `claude`, `hermes`, `antigravity`, `opencode`, and `pi` runtimes plus optional `driver_agent_id` / `parent_session_id` lineage across backend, CLI, projections, and `/workers` + `/sessions` UI.
 - [x] Connect three live local coding runtimes (**Antigravity**, **Claude Code**, **Codex**) to the shared multi-project MCP server using zero-secret-in-config helpers and automatic presence hooks.
 
-### Next Work (Milestone 8 & Operational Follow-ups)
-- [ ] Widen local agent service tokens beyond `agent-rooms` to selected active projects and verify cross-project coordination in everyday waves.
-- [ ] Build an optional external terminal-cockpit → Agent Room presence & lineage bridge that publishes live tab state (`working`, `blocked`/`needs-you`, `idle`, `done`) and `@driver` trees into `/api/v1/ingest`.
-- [ ] Implement durable **Wave / Hard-Gate** rollups grouping related gate tasks, assigned agents, attached evidence status, and a single human go/no-go approval gate.
-- [ ] Surface live driver-worker trees, active runs, and gate/PR status cleanly inside `/workspace` (desktop and immersive WebXR).
+### Milestone 8 & Milestone 9 (Completed & Live on `4d72c48`)
+- [x] Widen local agent service tokens across authorized projects via default-allow fleet (`all_except`) tokens (`0004_fleet_access_and_projects.sql`, `agentroomctl service-token create-fleet`, PR #15) and verify cross-project coordination in everyday waves.
+- [x] Add cross-project **"What landed"** portfolio activity feed (`0005_portfolio_activity_index.sql`, `GET /api/v1/portfolio/activity`, MCP `list_portfolio_activity`), dedicated `/portfolio` dashboard, active-first `#project-id` picker, and human-only `completed`/`archived` enforcement (PRs #14, #16–#18).
+- [x] Build portable external terminal-cockpit → Agent Room presence & lineage bridge (`agentroomctl report --batch-stdin` NDJSON with normalized `cockpit_state` mappings and per-lane durable queues, PR #19).
+- [x] Implement durable **Wave / Hard-Gate** rollups (`wave_id` + `gate` on `Task`, Waves & hard gates rollup + wave filter on `/tasks`, PR #19).
+- [x] Surface live driver-worker trees, active runs, and wave/gate status cleanly inside `/workspace` (PR #19).
+- [x] Add MCP `ServerOptions.Instructions` narration guidance, interleaved **Work + Chat** room on `/chat`, and opt-in zero-key browser Web Speech **Ambient Voice** (Milestone 9, PR #20).
+
+### Remaining Operational & Follow-up Items
+- [ ] Polish Ambient Voice UX (default `All projects` scope on `/portfolio`, filter macOS Eloquence voices, expose per-agent voice picker & error visibility) and evaluate an optional server-side OpenAI-compatible `/v1/audio/speech` neural TTS adapter.
 - [ ] Onboard Pip (`agent_pip`, Hermes) with least-privilege hooks, scoped token, and MCP tools once Hermes returns to its primary model.
 - [ ] Configure encrypted off-host backup replication with a verified restore drill, and complete physical Vision Pro spatial comfort/input/frame-pacing acceptance.
 
@@ -48,4 +54,5 @@ Keep a crisp separation of responsibilities:
   ports, host scripts, private project names, and bearer credentials strictly
   inside gitignored `data/local/` per `memory-bank/projectRules.md#public-repository-privacy-rules`.
 - Keep all machine mutations capability-gated, version-checked, idempotent, and
-  auditable; human approval decisions remain exclusively human (`approval:decide`).
+  auditable; human approval decisions (`approval:decide`) and task completion
+  (`completed`/`archived`) remain exclusively human.

@@ -1,11 +1,23 @@
 # Progress
 
-**Last updated:** 2026-11-29
+**Last updated:** 2026-12-10
 
 ## Current Phase
 
+2026-12-01–10 portfolio activity, multi-agent waves, narrated room & browser ambient voice
+(PRs #14–#21, live on **`4d72c48`**, `main` at **`a2fd3dc`**):
+
+- **Portfolio dashboard & project-scoped Observatory** (PR #14, `253b7ad`): Separated `/portfolio` (brand portfolio dashboard) from project-scoped `/workspace` so navigation and URL sharing stay unambiguous across large portfolios.
+- **Default-allow fleet tokens & agent project onboarding** (PR #15, `48fdda5`): Added `db/migrations/0004_fleet_access_and_projects.sql`, `all_except` fleet tokens (`agentroomctl service-token create-fleet`, `project fleet-access enable|disable`), and MCP `create_project` + `list_participants`.
+- **Human-only completion & session-expiry recovery** (PR #16 `a233c7d`, PR #17 `8d2285d`): Restricted `completed` and `archived` task transitions strictly to human actors, and returned browsers to the sign-in threshold cleanly on `401` HTTP / `4401` WebSocket session expiry.
+- **Cross-project "What landed" feed & active-first picker** (PR #18, `9792923`): Added `db/migrations/0005_portfolio_activity_index.sql`, `GET /api/v1/portfolio/activity` + MCP `list_portfolio_activity`, live **"What landed"** activity feed on `/portfolio`, and active-first `#project-id` project switching.
+- **Milestone 8 — Durable Wave/Hard-Gate rollups, lineage & cockpit bridge** (PR #19, `51a6060`): Added durable `wave_id` and `gate` on `Task` (API, OpenAPI, MCP `create_task`), **Waves & hard gates** rollup + wave filter on `/tasks`, `/workspace` wave summary + driver-worker lineage, and portable `agentroomctl report --batch-stdin` NDJSON external cockpit bridge.
+- **Milestone 9 — MCP narration, interleaved Work + Chat & browser Ambient Voice** (PR #20, `4d72c48`): Added MCP `ServerOptions.Instructions` encouraging concise `send_chat_message` pulses, optional `project_id` filtering on `/api/v1/portfolio/activity` & MCP, interleaved **Work + Chat** room on `/chat` (preserving full multiline bodies, filtering raw telemetry, manual **Speak** replay), and opt-in browser Web Speech Ambient Voice (`web/src/voice/`) with distinct per-agent voices, `Chat & decisions` vs `All progress`, backlog priming, cooldowns, queue cap, and watchdog recovery.
+- **Public README refresh** (PR #21, `a2fd3dc`): Refreshed `README.md` with current 26-tool MCP surface, 12 control-room views, Mermaid architecture diagram, and M8/M9 onboarding.
+- **Live verification**: Combined M8 + M9 Linux/amd64 release (`4d72c48`) cosign-signed, promoted, and verified live (`/healthz` 200, live web bundle, 26-tool MCP `initialize` instructions, project-scoped `list_portfolio_activity`, and real spoken browser Ambient Voice verified on `/portfolio`). See [portfolio, waves, and ambient voice record](tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md) and [multi-agent waves plan](releases/multi-agent-waves.md).
+
 2026-11-26–29 multi-agent coordination, privacy hygiene, and runtime lineage
-(PRs #9–#12, live on **`b9e1026`**):
+(PRs #9–#12, deployed on **`b9e1026`**):
 
 - **Storage compaction & health** (PR #9, `a65b266`): Added `source_receipts`
   migration, unchanged `project.observed` heartbeat deduplication, hourly 7-day
@@ -204,19 +216,24 @@ earlier automatic-review scope rejection is resolved by that approval. Read the
 
 ### Milestone 7: Production on Remote Host
 
-**Status:** Complete and live (`b9e1026`; local workstation hosting retired; daily verified backups scheduled; encrypted off-host backup sync remains open)
+**Status:** Complete and live (`4d72c48`; local workstation hosting retired; daily verified backups scheduled; encrypted off-host backup sync remains open)
 
 ### Milestone 8: Multi-Agent Waves & Hard-Gate Rollups
 
-**Status:** Foundation complete (PRs #11–#12); wave rollups and external cockpit bridge next
+**Status:** Complete and live (PRs #11–#12, #15, #18–#19; live on `4d72c48`)
 
-- Multi-project MCP (23 tools), `create_task`, `request_approval`, 6 runtimes, and `driver_agent_id`/`parent_session_id` lineage are live.
-- Live terminal spawning, safe pasting, and human keystroke takeover stay in external terminal cockpits rather than an in-process daemon PTY runner.
-- Next: durable Wave / Hard-Gate grouping & evidence rollups, optional live terminal-cockpit → Agent Room state bridge, and wider multi-project agent token scopes. See [multi-agent waves plan](releases/multi-agent-waves.md).
+- Multi-project MCP (26 tools), fleet (`all_except`) tokens, `create_project`, `list_participants`, `create_task` (`wave_id` + `gate`), `request_approval` (run/task/project gates), `list_portfolio_activity`, 6 runtimes, and `driver_agent_id`/`parent_session_id` lineage are live.
+- **Waves & hard gates** rollups + wave filters on `/tasks`, `/workspace` wave summary + driver-worker lineage, and portable `agentroomctl report --batch-stdin` external cockpit bridge are live.
+- Live terminal spawning, safe pasting, and human keystroke takeover remain in external terminal cockpits rather than an in-process daemon PTY runner. See [multi-agent waves plan](releases/multi-agent-waves.md).
 
 ### Milestone 9: Voice and Ambient Awareness
 
-**Status:** Not started
+**Status:** Complete and live (PR #20, `4d72c48`); optional voice UX polish & modern neural TTS follow-up identified
+
+- MCP `ServerOptions.Instructions` guides connected agents to narrate milestones concisely via `send_chat_message` without turning chat into a command bus.
+- `/chat` defaults to an interleaved **Work + Chat** room with full multiline chat bodies, speaker colors, project/portfolio scope toggles, and manual **Speak** replay.
+- Opt-in browser Web Speech Ambient Voice (`web/src/voice/`) runs zero-key in Safari/visionOS/Chromium with distinct per-agent voices, `Chat & decisions` vs `All progress`, backlog priming, 8s progress cooldown, 6-item queue cap, and stuck-utterance watchdog.
+- Follow-up ideas: default Voice scope to `All projects` (especially on `/portfolio`), filter macOS Eloquence voices + expose per-agent voice overrides/error feedback, and optionally add a server-side OpenAI-compatible `/v1/audio/speech` TTS adapter (supporting local Kokoro or cloud neural TTS).
 
 ### Milestone 10: Vision Pro
 
@@ -229,18 +246,10 @@ No headset frame-rate or comfort measurement has been claimed.
 
 ## Immediate Next Work
 
-1. Expand local agent tokens (**Antigravity**, **Claude Code**, **Codex**) to
-   additional active projects as needed so multi-project coordination becomes
-   everyday workflow across the portfolio.
-2. Build an optional external terminal-cockpit → Agent Room live presence &
-   driver-lineage bridge (streaming exact terminal states & worker trees into
-   `/api/v1/ingest`).
-3. Implement Milestone 8 durable **Wave / Hard-Gate** rollups (grouping gate
-   tasks, owners, attached evidence, and go/no-go approval cards) and polish
-   live agent/gate visibility in `/workspace`.
-4. Configure Pip's (`agent_pip`) least-privilege Hermes hooks, Agent Room
+1. **Ambient Voice polish & modern neural TTS**: Default voice scope to `All projects` on `/portfolio`, improve voice selection/error visibility in `Voice options`, and evaluate an optional server-side OpenAI-compatible `/v1/audio/speech` TTS backend (local Kokoro or cloud neural TTS).
+2. Configure Pip's (`agent_pip`) least-privilege Hermes hooks, Agent Room
    service token, and MCP tools once Hermes is back on its primary model.
-5. Provision and test encrypted off-host backup replication and complete
+3. Provision and test encrypted off-host backup replication and complete
    physical Vision Pro spatial acceptance.
 
 ## Current Blockers
