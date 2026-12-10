@@ -40,6 +40,11 @@ type Config struct {
 	DatabaseURL       string
 	SessionSecret     []byte
 	OIDCClientSecret  string
+	TTSURL            string
+	TTSAPIKey         string
+	TTSModel          string
+	TTSVoices         map[string]string
+	TTSFormat         string
 	Dev               bool
 	ConfigPath        string
 }
@@ -57,6 +62,8 @@ var known = map[string]struct{}{
 	"AGENTROOM_MAX_ARTIFACT_BYTES": {},
 	"AGENTROOM_SHUTDOWN_TIMEOUT":   {}, "AGENTROOM_DATABASE_URL_FILE": {},
 	"AGENTROOM_SESSION_SECRET_FILE": {}, "AGENTROOM_OIDC_CLIENT_SECRET_FILE": {},
+	"AGENTROOM_TTS_URL": {}, "AGENTROOM_TTS_API_KEY_FILE": {},
+	"AGENTROOM_TTS_MODEL": {}, "AGENTROOM_TTS_VOICES": {}, "AGENTROOM_TTS_FORMAT": {},
 	"AGENTROOM_DEV": {},
 }
 
@@ -259,6 +266,14 @@ func fromValues(v map[string]string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	ttsAPIKey, err := readSecret("AGENTROOM_TTS_API_KEY_FILE")
+	if err != nil {
+		return Config{}, err
+	}
+	ttsVoices, err := parseKeyValueCSV(v["AGENTROOM_TTS_VOICES"])
+	if err != nil {
+		return Config{}, fmt.Errorf("AGENTROOM_TTS_VOICES: %w", err)
+	}
 	return Config{
 		HTTPAddr: v["AGENTROOM_HTTP_ADDR"], AdminAddr: v["AGENTROOM_ADMIN_ADDR"], AdapterAddr: v["AGENTROOM_ADAPTER_ADDR"], PublicURL: v["AGENTROOM_PUBLIC_URL"],
 		AllowedOrigins: splitCSV(v["AGENTROOM_ALLOWED_ORIGINS"]), TrustedProxyCIDRs: splitCSV(v["AGENTROOM_TRUSTED_PROXY_CIDRS"]), OIDCIssuer: v["AGENTROOM_OIDC_ISSUER"],
@@ -267,7 +282,12 @@ func fromValues(v map[string]string) (Config, error) {
 		CodexBin: v["AGENTROOM_CODEX_BIN"], ClaudeBin: v["AGENTROOM_CLAUDE_BIN"], MaxConcurrentRuns: maxConcurrentRuns,
 		LogLevel: v["AGENTROOM_LOG_LEVEL"], OTLPEndpoint: v["AGENTROOM_OTEL_EXPORTER_OTLP_ENDPOINT"],
 		MaxRequestBytes: maxBytes, MaxArtifactBytes: maxArtifactBytes, ShutdownTimeout: shutdown, DatabaseURL: string(databaseURL), SessionSecret: sessionSecret,
-		OIDCClientSecret: string(oidcSecret), Dev: dev,
+		OIDCClientSecret: string(oidcSecret),
+		TTSURL: strings.TrimSpace(v["AGENTROOM_TTS_URL"]), TTSAPIKey: strings.TrimSpace(string(ttsAPIKey)),
+		TTSModel: defaultString(strings.TrimSpace(v["AGENTROOM_TTS_MODEL"]), "tts-1"),
+		TTSVoices: ttsVoices,
+		TTSFormat: defaultString(strings.ToLower(strings.TrimSpace(v["AGENTROOM_TTS_FORMAT"])), "mp3"),
+		Dev: dev,
 	}, nil
 }
 
@@ -370,7 +390,88 @@ func (c Config) Validate() error {
 	if err != nil || (adapterHost != "127.0.0.1" && adapterHost != "localhost" && adapterHost != "[::1]" && adapterHost != "::1") {
 		return errors.New("adapter listener must bind to loopback; use a private encrypted tunnel for remote adapters")
 	}
+	if err := validateTTSConfig(c); err != nil {
+		return err
+	}
 	return nil
+}
+
+func validateTTSConfig(c Config) error {
+	if c.TTSURL != "" {
+		parsed, err := url.Parse(c.TTSURL)
+		if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return errors.New("AGENTROOM_TTS_URL must be an absolute URL without credentials, query, or fragment")
+		}
+		if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopbackHostname(parsed.Hostname())) {
+			return errors.New("AGENTROOM_TTS_URL must use https (or http on loopback only)")
+		}
+	}
+	if c.TTSFormat != "" && c.TTSFormat != "mp3" && c.TTSFormat != "wav" && c.TTSFormat != "opus" {
+		return fmt.Errorf("AGENTROOM_TTS_FORMAT %q must be mp3, wav, or opus", c.TTSFormat)
+	}
+	if len(c.TTSModel) > 128 || hasControlRune(c.TTSModel) {
+		return errors.New("AGENTROOM_TTS_MODEL must be at most 128 printable characters")
+	}
+	for actor, voice := range c.TTSVoices {
+		if !validVoiceToken(actor) || !validVoiceToken(voice) {
+			return fmt.Errorf("AGENTROOM_TTS_VOICES entry %q=%q contains invalid characters", actor, voice)
+		}
+	}
+	return nil
+}
+
+func isLoopbackHostname(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func hasControlRune(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validVoiceToken(value string) bool {
+	if value == "" || len(value) > 64 {
+		return false
+	}
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' || r == ':' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func parseKeyValueCSV(raw string) (map[string]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	out := make(map[string]string)
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(entry, "=")
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if !ok || key == "" || value == "" {
+			return nil, fmt.Errorf("invalid entry %q; expected actor=voice", entry)
+		}
+		if _, exists := out[key]; exists {
+			return nil, fmt.Errorf("duplicate actor %q", key)
+		}
+		out[key] = value
+	}
+	return out, nil
 }
 
 func splitCSV(value string) []string {

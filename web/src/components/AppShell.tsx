@@ -2,7 +2,13 @@ import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "re
 import { useAuth } from "../auth/AuthContext";
 import { useStream } from "../stream/StreamContext";
 import { useVoice } from "../voice/VoiceContext";
-import type { VoiceMode, VoiceScope } from "../voice/voiceEngine";
+import {
+  candidateVoices,
+  speakerName,
+  type VoiceEnginePreference,
+  type VoiceMode,
+  type VoiceScope,
+} from "../voice/voiceEngine";
 import { RelativeTime, StatusPill } from "./Common";
 
 const navigation = [
@@ -25,9 +31,14 @@ const VOICE_MODES: { value: VoiceMode; label: string }[] = [
   { value: "all", label: "All progress" },
 ];
 const VOICE_SCOPES: { value: VoiceScope; label: string }[] = [
-  { value: "project", label: "This project" },
   { value: "all", label: "All projects" },
+  { value: "project", label: "This project" },
 ];
+const VOICE_ENGINES: { value: VoiceEnginePreference; label: string }[] = [
+  { value: "auto", label: "Neural" },
+  { value: "browser", label: "Browser" },
+];
+const VOICE_FLEET = ["agent_claude", "agent_codex", "agent_antigravity", "agent_pip"];
 
 /** Compact, opt-in ambient voice controls; nothing renders where the browser cannot speak. */
 function AmbientVoiceControls() {
@@ -59,6 +70,11 @@ function AmbientVoiceControls() {
 
   if (!voice.supported) return null;
   const speaking = voice.speaking;
+  const useNeuralVoices = voice.activeEngine === "neural" && voice.serverConfig.enabled;
+  const browserChoices = candidateVoices(voice.voices);
+  const voiceChoices = useNeuralVoices
+    ? voice.serverConfig.voices.map((id) => ({ value: id, label: id }))
+    : browserChoices.map((v) => ({ value: v.voiceURI, label: `${v.name} (${v.lang})` }));
   return (
     <div className={voice.enabled ? "voice-controls voice-controls--on" : "voice-controls"} role="group" aria-label="Ambient voice">
       <button
@@ -81,6 +97,23 @@ function AmbientVoiceControls() {
         <details className="voice-menu" ref={menuRef}>
           <summary>Voice options</summary>
           <div className="voice-menu__body">
+            {voice.serverConfig.enabled ? (
+              <>
+                <span className="voice-menu__label" id="voice-engine-label">Engine</span>
+                <div className="segmented" role="group" aria-labelledby="voice-engine-label">
+                  {VOICE_ENGINES.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={voice.enginePreference === option.value}
+                      onClick={() => voice.setEnginePreference(option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null}
             <span className="voice-menu__label" id="voice-mode-label">Speak</span>
             <div className="segmented" role="group" aria-labelledby="voice-mode-label">
               {VOICE_MODES.map((option) => (
@@ -97,6 +130,43 @@ function AmbientVoiceControls() {
                 </button>
               ))}
             </div>
+            {voiceChoices.length > 0 ? (
+              <div className="voice-menu__fleet">
+                <span className="voice-menu__label">Fleet voices</span>
+                {VOICE_FLEET.map((actorId) => {
+                  const name = speakerName(actorId);
+                  const current = useNeuralVoices ? (voice.serverOverrides[actorId] ?? "") : (voice.overrides[actorId] ?? "");
+                  return (
+                    <div className="voice-menu__actor" key={actorId}>
+                      <label htmlFor={`voice-select-${actorId}`}>{name}</label>
+                      <select
+                        id={`voice-select-${actorId}`}
+                        value={current}
+                        onChange={(event) => {
+                          const next = event.target.value || null;
+                          if (useNeuralVoices) voice.setServerVoiceOverride(actorId, next);
+                          else voice.setVoiceOverride(actorId, next);
+                        }}
+                      >
+                        <option value="">Auto</option>
+                        {voiceChoices.map((choice) => (
+                          <option key={choice.value} value={choice.value}>{choice.label}</option>
+                        ))}
+                      </select>
+                      <button
+                        className="button button--compact button--secondary"
+                        type="button"
+                        aria-label={`Preview ${name} voice`}
+                        onClick={() => voice.testVoice(actorId)}
+                      >
+                        Test
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+            {voice.lastError ? <p className="voice-menu__error" role="status">{voice.lastError}</p> : null}
             <div className="voice-menu__actions">
               <button className="button button--compact button--secondary" type="button" onClick={voice.stop} disabled={!speaking && voice.queued === 0}>
                 Stop speaking

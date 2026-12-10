@@ -246,4 +246,27 @@ describe("canonical API client contract", () => {
       "/api/v1/auth/login?return_to=%2Ftasks%3Ffilter%3Dreview%26owner%3Dme",
     );
   });
+
+  it("loads server voice config and synthesizes speech audio with CSRF protection", async () => {
+    const audioBytes = new Uint8Array([0x49, 0x44, 0x33]).buffer;
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(response({ enabled: true, voices: ["coral", "ash"], format: "mp3" }))
+      .mockResolvedValueOnce(new Response(audioBytes, { status: 200, headers: { "Content-Type": "audio/mpeg" } }))
+      .mockResolvedValueOnce(response({ title: "Rate limited", detail: "Too fast", status: 429 }, { status: 429 }));
+    vi.stubGlobal("fetch", fetch);
+    api.setCsrfToken("voice-csrf-token");
+
+    const cfg = await api.voiceConfig();
+    expect(cfg).toEqual({ enabled: true, voices: ["coral", "ash"], format: "mp3" });
+
+    const buffer = await api.speakVoice({ text: "Wave 3 ready.", actor_id: "agent_claude", voice: "coral" });
+    expect(buffer.byteLength).toBe(3);
+    const [url, init] = callAt(fetch, 1);
+    expect(url).toBe("/api/v1/voice/speak");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("X-CSRF-Token")).toBe("voice-csrf-token");
+    expect(jsonBody(init)).toEqual({ text: "Wave 3 ready.", actor_id: "agent_claude", voice: "coral" });
+
+    await expect(api.speakVoice({ text: "Again" })).rejects.toMatchObject({ status: 429, message: "Too fast" });
+  });
 });

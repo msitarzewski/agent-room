@@ -80,6 +80,9 @@ function mockApi(options: FetchOptions = {}) {
     if (url.pathname === "/api/v1/projects" && options.projects) {
       return Promise.resolve(Response.json({ items: options.projects }));
     }
+    if (url.pathname === "/api/v1/voice/config") {
+      return Promise.resolve(Response.json({ enabled: false, voices: [], format: "" }));
+    }
     if (url.pathname === "/api/v1/portfolio/activity") {
       const scopedProject = url.searchParams.get("project_id");
       const items = options.empty ? [] : (options.portfolioActivity ?? roomActivity);
@@ -1176,7 +1179,7 @@ describe("Agent Room application", () => {
       expect(speech.spoken).toHaveLength(0);
 
       await user.click(screen.getByRole("button", { name: "Speak Claude's update" }));
-      expect(speech.last()?.text).toBe("Claude moved Wave 3 API gate to review.");
+      expect(speech.last()?.text).toBe("In Agent Room, Claude moved Wave 3 API gate to review.");
       expect(within(controls).getByText("Claude")).toHaveClass("voice-now");
       await user.click(screen.getByRole("button", { name: "Speak Pip's message" }));
       expect(speech.last()?.text).toBe("Pip in Agent Room: I found one review that needs your attention.");
@@ -1192,7 +1195,7 @@ describe("Agent Room application", () => {
       expect(speech.last()?.text).toBe("Ambient voice on.");
       expect(within(controls).getByText("Agent Room")).toHaveClass("voice-now");
       await waitFor(() => expect(calls.some((call) => call.url === "/api/v1/portfolio/activity" &&
-        call.params.get("window") === "24h" && call.params.get("limit") === "20" && call.params.get("project_id") === "project_alpha")).toBe(true));
+        call.params.get("window") === "24h" && call.params.get("limit") === "20" && !call.params.has("project_id"))).toBe(true));
       // Let the first feed page land: it primes the engine, so everything up to its newest cursor counts as heard.
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
       act(() => speech.finish());
@@ -1233,10 +1236,17 @@ describe("Agent Room application", () => {
       await user.click(document.body);
       await user.click(within(controls).getByText("Voice options"));
       await user.click(within(controls).getByRole("button", { name: "All progress" }));
-      await user.click(within(controls).getByRole("button", { name: "All projects" }));
+      await user.click(within(controls).getByRole("button", { name: "This project" }));
       expect(within(controls).getByRole("button", { name: "All progress" })).toHaveAttribute("aria-pressed", "true");
-      expect(JSON.parse(localStorage.getItem(VOICE_STORAGE_KEY) ?? "{}")).toEqual({ mode: "all", scope: "all", overrides: {} });
-      await waitFor(() => expect(calls.filter((call) => call.url === "/api/v1/portfolio/activity" && call.params.get("window") === "24h").at(-1)?.params.has("project_id")).toBe(false));
+      await user.selectOptions(within(controls).getByLabelText("Claude"), "urn:voice:Daniel");
+      expect(JSON.parse(localStorage.getItem(VOICE_STORAGE_KEY) ?? "{}")).toEqual({
+        mode: "all",
+        scope: "project",
+        enginePreference: "auto",
+        overrides: { agent_claude: "urn:voice:Daniel" },
+        serverOverrides: {},
+      });
+      await waitFor(() => expect(calls.filter((call) => call.url === "/api/v1/portfolio/activity" && call.params.get("window") === "24h").at(-1)?.params.get("project_id")).toBe("project_alpha"));
       expect((await axe(container)).violations).toEqual([]);
 
       await user.click(within(controls).getByRole("button", { name: "Stop speaking" }));
@@ -1271,7 +1281,7 @@ describe("Agent Room application", () => {
       act(() => speech.finish());
       await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_POLL_INTERVAL); });
       await waitFor(() => expect(polls()).toHaveLength(2));
-      expect(polls()[1]).toEqual(["24h", 20, expect.any(AbortSignal), "project_alpha"]);
+      expect(polls()[1]).toEqual(["24h", 20, expect.any(AbortSignal), undefined]);
       feed.unshift({
         ...roomActivity[3]!, id: "activity_fresh", cursor: 77, actor_id: "agent_claude",
         occurred_at: new Date().toISOString(), summary: "Gate evidence is attached.",

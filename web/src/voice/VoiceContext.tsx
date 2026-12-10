@@ -3,7 +3,14 @@ import { api } from "../api/client";
 import type { PortfolioActivityItem, StreamMessage } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { STREAM_EVENT } from "../stream/StreamContext";
-import { activityFromStream, VoiceEngine, type VoiceMode, type VoiceScope, type VoiceSnapshot } from "./voiceEngine";
+import {
+  activityFromStream,
+  VoiceEngine,
+  type VoiceEnginePreference,
+  type VoiceMode,
+  type VoiceScope,
+  type VoiceSnapshot,
+} from "./voiceEngine";
 
 export const VOICE_POLL_INTERVAL = 15_000;
 
@@ -11,7 +18,9 @@ interface VoiceContextValue extends VoiceSnapshot {
   setEnabled: (enabled: boolean) => void;
   setMode: (mode: VoiceMode) => void;
   setScope: (scope: VoiceScope) => void;
+  setEnginePreference: (preference: VoiceEnginePreference) => void;
   setVoiceOverride: (actorId: string, voiceURI: string | null) => void;
+  setServerVoiceOverride: (actorId: string, voice: string | null) => void;
   speakNow: (item: PortfolioActivityItem) => boolean;
   testVoice: (actorId: string) => boolean;
   skip: () => void;
@@ -22,7 +31,13 @@ const VoiceContext = createContext<VoiceContextValue | null>(null);
 
 export function VoiceProvider({ children }: { children: ReactNode }) {
   const { projectId, projects, session } = useAuth();
-  const [engine] = useState(() => new VoiceEngine());
+  const [engine] = useState(
+    () =>
+      new VoiceEngine({
+        speakRemote: (input, signal) =>
+          api.speakVoice({ text: input.text, actor_id: input.actorId, voice: input.voice, speed: input.speed }, signal),
+      }),
+  );
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
   const selfActorId = session?.user.id ?? null;
   const { enabled, scope } = snapshot;
@@ -30,6 +45,18 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     engine.attach();
     return engine.detach;
+  }, [engine]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.voiceConfig(controller.signal)
+      .then((config) => {
+        if (!controller.signal.aborted) engine.setServerConfig(config);
+      })
+      .catch(() => {
+        // Older daemons or transient network errors fall back seamlessly to browser speech.
+      });
+    return () => controller.abort();
   }, [engine]);
 
   // Live frames cover the active project immediately while listening.
@@ -79,7 +106,9 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     setEnabled: engine.setEnabled,
     setMode: engine.setMode,
     setScope: (next) => engine.setScope(next, projectId),
+    setEnginePreference: engine.setEnginePreference,
     setVoiceOverride: engine.setVoiceOverride,
+    setServerVoiceOverride: engine.setServerVoiceOverride,
     speakNow: (item) => engine.speakNow(item, { activeProjectId: projectId }),
     testVoice: engine.testVoice,
     skip: engine.skip,

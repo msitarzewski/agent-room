@@ -117,6 +117,41 @@ paths:
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
+  /voice/config:
+    get:
+      operationId: getVoiceConfig
+      summary: Get optional server-side neural TTS configuration for signed-in browsers
+      tags: [Coordination]
+      responses:
+        "200":
+          description: Non-secret voice synthesis availability and configured voice list
+          content: {application/json: {schema: {$ref: "#/components/schemas/VoiceConfig"}}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /voice/speak:
+    post:
+      operationId: synthesizeVoice
+      summary: Synthesize ambient narration audio through the configured server-side TTS provider
+      tags: [Coordination]
+      parameters:
+        - {$ref: "#/components/parameters/CSRF"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/VoiceSpeakRequest"}
+      responses:
+        "200":
+          description: Synthesized audio stream
+          content:
+            audio/mpeg: {schema: {type: string, format: binary}}
+            audio/wav: {schema: {type: string, format: binary}}
+            audio/ogg: {schema: {type: string, format: binary}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "502": {$ref: "#/components/responses/UnexpectedResponse"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /workspace:
     get:
       operationId: getWorkspaceSnapshot
@@ -1717,3 +1752,20 @@ components:
     SituationPage: {type: object, required: [items], properties: {items: {type: array, items: {$ref: "#/components/schemas/Situation"}}, next_cursor: {type: string}}}
     PolicyPage: {type: object, required: [items], properties: {items: {type: array, items: {$ref: "#/components/schemas/Policy"}}, next_cursor: {type: string}}}
     DeploymentPage: {type: object, required: [items], properties: {items: {type: array, items: {$ref: "#/components/schemas/Deployment"}}, next_cursor: {type: string}}}
+    VoiceConfig:
+      type: object
+      additionalProperties: false
+      required: [enabled, voices, format]
+      properties:
+        enabled: {type: boolean}
+        voices: {type: array, items: {type: string}}
+        format: {type: string, enum: ["", mp3, wav, opus]}
+    VoiceSpeakRequest:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: {type: string, minLength: 1, maxLength: 500}
+        actor_id: {type: string, maxLength: 128}
+        voice: {type: string, maxLength: 64}
+        speed: {type: number, minimum: 0.75, maximum: 1.5}

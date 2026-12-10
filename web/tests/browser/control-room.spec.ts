@@ -111,6 +111,9 @@ async function fulfillApi(route: Route, empty = false) {
   if (route.request().method() === "POST") {
     return route.fulfill({ json: { id: "updated", version: 2, project_id: "project_alpha", updated_at: new Date().toISOString() } });
   }
+  if (url.pathname === "/api/v1/voice/config") {
+    return route.fulfill({ json: { enabled: false, voices: [], format: "" } });
+  }
   if (url.pathname === "/api/v1/health/components") {
     return route.fulfill({ json: {
       schema: { status: "ok", migrations: 1 },
@@ -639,7 +642,7 @@ for (const viewport of [
     await expect(controls.getByRole("button", { name: "Listen" })).toHaveAttribute("aria-pressed", "false");
     expect(await spoken()).toEqual([]);
     await page.getByRole("button", { name: "Speak Codex's update" }).click();
-    expect((await spoken()).at(-1)).toBe("Codex posted test result evidence: All 145 API tests pass.");
+    expect((await spoken()).at(-1)).toBe("In Agent Room, Codex posted test result evidence: All 145 API tests pass.");
     await controls.getByRole("button", { name: "Listen" }).click();
     await expect(controls.getByRole("button", { name: "Listen" })).toHaveAttribute("aria-pressed", "true");
     await expect(controls.getByText("Listening")).toBeVisible();

@@ -1,13 +1,15 @@
-import type { PortfolioActivityItem, StreamMessage } from "../api/types";
+import type { PortfolioActivityItem, StreamMessage, VoiceConfig } from "../api/types";
 
 /**
  * Ambient voice runtime (boot.md "Voice Runtime"): it consumes activity, never
- * owns state, and renders awareness through the browser's own Web Speech
- * voices. No audio or text is sent to a third-party speech service.
+ * owns state, and renders awareness through either an optional server-side
+ * OpenAI-compatible neural TTS backend or the browser's own Web Speech voices.
  */
 
 export type VoiceMode = "decisions" | "all";
 export type VoiceScope = "project" | "all";
+export type VoiceEnginePreference = "auto" | "browser";
+export type ActiveVoiceEngine = "neural" | "browser" | "none";
 /** Escalations bypass the per-agent cooldown; progress chatter does not. */
 export type VoicePriority = "escalation" | "progress";
 export type EnqueueResult =
@@ -58,8 +60,11 @@ const PROGRESS_TYPES = new Set(["task.created", "task.claimed", "task.transition
 const TASK_STATUSES = new Set([
   "inbox", "ready", "working", "review", "completed", "archived", "blocked", "cancelled", "failed", "reopened",
 ]);
-/** macOS ships novelty voices that make narration unintelligible. */
+/** macOS ships novelty and legacy Eloquence voices that sound robotic or unintelligible. */
 const NOVELTY_VOICE = /^(albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|good news|hysterical|jester|organ|pipe organ|superstar|trinoids|whisper|wobble|zarvox)\b/i;
+const ELOQUENCE_URI = /eloquence/i;
+const ELOQUENCE_NAME = /^(eddy|flo|grandma|grandpa|reed|rocko|sandy|shelley)\b/i;
+const HIGH_QUALITY_VOICE = /\b(premium|enhanced|siri|neural|natural)\b/i;
 
 type ActivityLike = Pick<PortfolioActivityItem, "type" | "status">;
 export type VoiceLike = Pick<SpeechSynthesisVoice, "voiceURI" | "name" | "lang" | "localService">;
@@ -90,14 +95,25 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/** Prefer local English voices (offline, stable); fall back to any English voice, then any voice. */
+function isEloquence(voice: VoiceLike): boolean {
+  return ELOQUENCE_URI.test(voice.voiceURI) || ELOQUENCE_NAME.test(voice.name);
+}
+
+function voiceQualityRank(voice: VoiceLike): number {
+  if (HIGH_QUALITY_VOICE.test(voice.name) || HIGH_QUALITY_VOICE.test(voice.voiceURI)) return 0;
+  return voice.localService ? 1 : 2;
+}
+
+/** Prefer local non-Eloquence English voices (ranking Premium/Enhanced first); fall back gracefully. */
 export function candidateVoices<T extends VoiceLike>(voices: readonly T[]): T[] {
   const usable = voices.filter((voice) => !NOVELTY_VOICE.test(voice.name));
   const english = usable.filter((voice) => /^en(?:[-_]|$)/i.test(voice.lang));
-  const pool = english.length > 0 ? english : usable;
+  const langPool = english.length > 0 ? english : usable;
+  const nonEloquence = langPool.filter((voice) => !isEloquence(voice));
+  const pool = nonEloquence.length > 0 ? nonEloquence : langPool;
   const local = pool.filter((voice) => voice.localService);
   const chosen = local.length >= 2 ? local : pool;
-  return [...chosen].sort((a, b) => a.voiceURI.localeCompare(b.voiceURI));
+  return [...chosen].sort((a, b) => voiceQualityRank(a) - voiceQualityRank(b) || a.voiceURI.localeCompare(b.voiceURI));
 }
 
 export interface VoiceProfile<T extends VoiceLike = SpeechSynthesisVoice> {
@@ -328,10 +344,15 @@ export interface VoiceSnapshot {
   enabled: boolean;
   mode: VoiceMode;
   scope: VoiceScope;
+  enginePreference: VoiceEnginePreference;
+  activeEngine: ActiveVoiceEngine;
+  serverConfig: VoiceConfig;
   speaking: VoiceUtterance | null;
   queued: number;
   voices: VoiceLike[];
   overrides: Record<string, string>;
+  serverOverrides: Record<string, string>;
+  lastError: string | null;
 }
 
 export interface VoiceContextHints {
@@ -339,10 +360,19 @@ export interface VoiceContextHints {
   selfActorId?: string | null;
 }
 
+export type RemoteSpeakFn = (
+  input: { text: string; actorId: string; voice?: string; speed?: number },
+  signal: AbortSignal,
+) => Promise<ArrayBuffer>;
+
+export type AudioBufferPlayerFn = (buffer: ArrayBuffer, signal: AbortSignal) => Promise<void>;
+
 export interface VoiceEngineOptions {
   /** Omit to use the browser's speech synthesis; pass null to model a browser without it. */
   synth?: SpeechSynthesis | null;
   createUtterance?: (text: string) => SpeechSynthesisUtterance;
+  speakRemote?: RemoteSpeakFn | null;
+  playAudioBuffer?: AudioBufferPlayerFn | null;
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
   now?: () => number;
 }
@@ -350,11 +380,26 @@ export interface VoiceEngineOptions {
 interface StoredPreferences {
   mode: VoiceMode;
   scope: VoiceScope;
+  enginePreference: VoiceEnginePreference;
   overrides: Record<string, string>;
+  serverOverrides: Record<string, string>;
+}
+
+const DISABLED_SERVER_CONFIG: VoiceConfig = { enabled: false, voices: [], format: "" };
+
+function readStringMap(raw: unknown): Record<string, string> {
+  const record = asRecord(raw) ?? {};
+  return Object.fromEntries(Object.entries(record).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 }
 
 function readPreferences(storage: Pick<Storage, "getItem"> | null): StoredPreferences {
-  const defaults: StoredPreferences = { mode: "decisions", scope: "project", overrides: {} };
+  const defaults: StoredPreferences = {
+    mode: "decisions",
+    scope: "all",
+    enginePreference: "auto",
+    overrides: {},
+    serverOverrides: {},
+  };
   const raw = storage?.getItem(VOICE_STORAGE_KEY);
   if (!raw) return defaults;
   let parsed: unknown;
@@ -364,11 +409,12 @@ function readPreferences(storage: Pick<Storage, "getItem"> | null): StoredPrefer
     return defaults;
   }
   const record = asRecord(parsed);
-  const overrides = asRecord(record?.overrides) ?? {};
   return {
     mode: record?.mode === "all" ? "all" : "decisions",
-    scope: record?.scope === "all" ? "all" : "project",
-    overrides: Object.fromEntries(Object.entries(overrides).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
+    scope: record?.scope === "project" ? "project" : "all",
+    enginePreference: record?.enginePreference === "browser" ? "browser" : "auto",
+    overrides: readStringMap(record?.overrides),
+    serverOverrides: readStringMap(record?.serverOverrides),
   };
 }
 
@@ -377,13 +423,27 @@ function browserSynth(): SpeechSynthesis | null {
   return typeof globalThis.SpeechSynthesisUtterance === "function" ? window.speechSynthesis : null;
 }
 
+function browserAudioContextCtor(): (new () => AudioContext) | null {
+  if (typeof window === "undefined") return null;
+  const ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: new () => AudioContext }).webkitAudioContext;
+  return typeof ctor === "function" ? ctor : null;
+}
+
 function browserStorage(): Storage | null {
   return typeof window === "undefined" ? null : window.localStorage;
+}
+
+interface ActivePlayback {
+  entry: VoiceUtterance;
+  utterance?: SpeechSynthesisUtterance;
+  abort?: AbortController;
 }
 
 export class VoiceEngine {
   private readonly synth: SpeechSynthesis | null;
   private readonly createUtterance: (text: string) => SpeechSynthesisUtterance;
+  private readonly speakRemote: RemoteSpeakFn | null;
+  private readonly customAudioPlayer: AudioBufferPlayerFn | null;
   private readonly storage: Pick<Storage, "getItem" | "setItem"> | null;
   private readonly now: () => number;
   private readonly listeners = new Set<() => void>();
@@ -391,8 +451,10 @@ export class VoiceEngine {
   private readonly seenOrder: string[] = [];
   private readonly lastAccepted = new Map<string, number>();
   private queue: VoiceUtterance[] = [];
-  private current: { entry: VoiceUtterance; utterance: SpeechSynthesisUtterance } | null = null;
+  private current: ActivePlayback | null = null;
+  private audioContext: AudioContext | null = null;
   private voices: SpeechSynthesisVoice[] = [];
+  private serverConfig: VoiceConfig = DISABLED_SERVER_CONFIG;
   private enabled = false;
   /** Until the first feed snapshot arrives, everything seen is backlog. */
   private primed = false;
@@ -401,19 +463,26 @@ export class VoiceEngine {
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private mode: VoiceMode;
   private scope: VoiceScope;
+  private enginePreference: VoiceEnginePreference;
   private overrides: Record<string, string>;
+  private serverOverrides: Record<string, string>;
+  private lastError: string | null = null;
   private attached = false;
   private snapshot: VoiceSnapshot;
 
   constructor(options: VoiceEngineOptions = {}) {
     this.synth = options.synth === undefined ? browserSynth() : options.synth;
     this.createUtterance = options.createUtterance ?? ((text) => new SpeechSynthesisUtterance(text));
+    this.speakRemote = options.speakRemote ?? null;
+    this.customAudioPlayer = options.playAudioBuffer ?? null;
     this.storage = options.storage === undefined ? browserStorage() : options.storage;
     this.now = options.now ?? (() => Date.now());
     const preferences = readPreferences(this.storage);
     this.mode = preferences.mode;
     this.scope = preferences.scope;
+    this.enginePreference = preferences.enginePreference;
     this.overrides = preferences.overrides;
+    this.serverOverrides = preferences.serverOverrides;
     this.snapshot = this.buildSnapshot();
   }
 
@@ -434,17 +503,47 @@ export class VoiceEngine {
 
   /** Silence and release browser resources when the signed-in shell unmounts. */
   detach = (): void => {
-    if (!this.synth || !this.attached) return;
-    this.attached = false;
-    this.synth.removeEventListener("voiceschanged", this.refreshVoices);
+    if (this.synth && this.attached) {
+      this.attached = false;
+      this.synth.removeEventListener("voiceschanged", this.refreshVoices);
+    }
     this.stop();
+    if (this.audioContext) {
+      void this.audioContext.close().catch(() => {});
+      this.audioContext = null;
+    }
+  };
+
+  setServerConfig = (config: VoiceConfig): void => {
+    const next: VoiceConfig = config.enabled
+      ? { enabled: true, voices: [...config.voices], format: config.format }
+      : DISABLED_SERVER_CONFIG;
+    if (
+      next.enabled === this.serverConfig.enabled &&
+      next.format === this.serverConfig.format &&
+      next.voices.length === this.serverConfig.voices.length &&
+      next.voices.every((voice, index) => voice === this.serverConfig.voices[index])
+    ) {
+      return;
+    }
+    this.serverConfig = next;
+    this.emit();
+  };
+
+  setEnginePreference = (preference: VoiceEnginePreference): void => {
+    if (preference === this.enginePreference) return;
+    this.enginePreference = preference;
+    this.lastError = null;
+    this.persist();
   };
 
   setEnabled = (enabled: boolean): void => {
-    if (!this.synth || enabled === this.enabled) return;
+    if (!this.isSupported() || enabled === this.enabled) return;
     this.enabled = enabled;
+    this.lastError = null;
     if (enabled) {
       this.primed = false;
+      this.unlockAudio();
       // Speaking inside the click gesture unlocks synthesis in Safari and visionOS.
       this.interrupt({ key: `system:${this.now()}`, projectId: null, actorId: "system", speaker: "Agent Room", text: "Ambient voice on.", priority: "escalation" });
       return;
@@ -474,6 +573,14 @@ export class VoiceEngine {
     this.persist();
   };
 
+  setServerVoiceOverride = (actorId: string, voice: string | null): void => {
+    const next = { ...this.serverOverrides };
+    if (voice) next[actorId] = voice;
+    else delete next[actorId];
+    this.serverOverrides = next;
+    this.persist();
+  };
+
   /** A new feed scope (project or all projects) is starting; hold live frames until it is primed. */
   beginPriming = (): void => {
     this.primed = false;
@@ -489,7 +596,7 @@ export class VoiceEngine {
   };
 
   enqueue = (item: PortfolioActivityItem, hints: VoiceContextHints = {}): EnqueueResult => {
-    if (!this.synth) return "unsupported";
+    if (!this.isSupported()) return "unsupported";
     if (!this.enabled) return "disabled";
     const key = activityKey(item);
     if (this.seen.has(key)) return "duplicate";
@@ -523,14 +630,18 @@ export class VoiceEngine {
 
   /** Manual replay: works on click even while ambient listening is off. */
   speakNow = (item: PortfolioActivityItem, hints: VoiceContextHints = {}): boolean => {
-    if (!this.synth) return false;
+    if (!this.isSupported()) return false;
+    this.unlockAudio();
+    this.lastError = null;
     this.remember(activityKey(item));
     this.interrupt(this.entryFor(item, "escalation", hints));
     return true;
   };
 
   testVoice = (actorId: string): boolean => {
-    if (!this.synth) return false;
+    if (!this.isSupported()) return false;
+    this.unlockAudio();
+    this.lastError = null;
     const speaker = speakerName(actorId);
     this.interrupt({ key: `test:${actorId}:${this.now()}`, projectId: null, actorId, speaker, text: `This is ${speaker}, speaking in Agent Room.`, priority: "escalation" });
     return true;
@@ -546,6 +657,73 @@ export class VoiceEngine {
     this.queue = [];
     if (this.current) this.release();
     this.emit();
+  };
+
+  private isSupported(): boolean {
+    return this.activeEngine() !== "none";
+  }
+
+  private canUseNeural(): boolean {
+    return this.serverConfig.enabled && this.speakRemote !== null && (this.customAudioPlayer !== null || browserAudioContextCtor() !== null);
+  }
+
+  private activeEngine(): ActiveVoiceEngine {
+    if (this.enginePreference === "auto" && this.canUseNeural()) return "neural";
+    if (this.synth !== null) return "browser";
+    if (this.canUseNeural()) return "neural";
+    return "none";
+  }
+
+  private unlockAudio(): void {
+    if (!this.canUseNeural() || this.customAudioPlayer) return;
+    const Ctor = browserAudioContextCtor();
+    if (!Ctor) return;
+    try {
+      if (!this.audioContext) this.audioContext = new Ctor();
+      if (this.audioContext.state === "suspended") {
+        void this.audioContext.resume().catch(() => {});
+      }
+    } catch {
+      // Ignore AudioContext init failures; playback will fall back to browser speech if available.
+    }
+  }
+
+  private playDecodedAudio = async (buffer: ArrayBuffer, signal: AbortSignal): Promise<void> => {
+    if (this.customAudioPlayer) {
+      await this.customAudioPlayer(buffer, signal);
+      return;
+    }
+    const Ctor = browserAudioContextCtor();
+    if (!Ctor) throw new Error("Web Audio is unavailable");
+    if (!this.audioContext) this.audioContext = new Ctor();
+    const ctx = this.audioContext;
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
+    if (signal.aborted) return;
+    const decoded = await ctx.decodeAudioData(buffer.slice(0));
+    if (signal.aborted) return;
+    await new Promise<void>((resolve) => {
+      const source = ctx.createBufferSource();
+      source.buffer = decoded;
+      source.connect(ctx.destination);
+      const cleanup = () => {
+        signal.removeEventListener("abort", onAbort);
+        source.onended = null;
+        resolve();
+      };
+      const onAbort = () => {
+        try {
+          source.stop();
+        } catch {
+          // Already stopped.
+        }
+        cleanup();
+      };
+      source.onended = cleanup;
+      signal.addEventListener("abort", onAbort, { once: true });
+      source.start(0);
+    });
   };
 
   private refreshVoices = (): void => {
@@ -566,12 +744,16 @@ export class VoiceEngine {
     };
   }
 
-  /** Abandon the current utterance; a late end event from it is ignored by identity. */
+  /** Abandon the current utterance; late end events from it are ignored by identity. */
   private release(): void {
     clearTimeout(this.watchdog);
     this.watchdog = undefined;
+    const previous = this.current;
     this.current = null;
-    this.synth?.cancel();
+    previous?.abort?.abort();
+    if (previous?.utterance) {
+      this.synth?.cancel();
+    }
   }
 
   private interrupt(entry: VoiceUtterance): void {
@@ -586,7 +768,56 @@ export class VoiceEngine {
   }
 
   private play(entry: VoiceUtterance): void {
-    if (!this.synth) return;
+    if (this.activeEngine() === "neural") {
+      this.playNeural(entry);
+      return;
+    }
+    this.playBrowser(entry);
+  }
+
+  private playNeural(entry: VoiceUtterance): void {
+    if (!this.speakRemote) {
+      this.playBrowser(entry);
+      return;
+    }
+    const abort = new AbortController();
+    const playback: ActivePlayback = { entry, abort };
+    this.current = playback;
+    this.emit();
+    const override = this.serverOverrides[entry.actorId];
+    const requestedVoice = override && this.serverConfig.voices.includes(override) ? override : undefined;
+    void (async () => {
+      try {
+        const audio = await this.speakRemote!(
+          { text: entry.text, actorId: entry.actorId, voice: requestedVoice },
+          abort.signal,
+        );
+        if (abort.signal.aborted || this.current !== playback) return;
+        await this.playDecodedAudio(audio, abort.signal);
+        if (abort.signal.aborted || this.current !== playback) return;
+        this.lastError = null;
+        this.current = null;
+        this.playNext();
+      } catch (caught) {
+        if (abort.signal.aborted || this.current !== playback) return;
+        this.current = null;
+        const message = caught instanceof Error ? caught.message : "Neural voice playback failed";
+        if (this.synth) {
+          this.lastError = `Neural voice unavailable (${message}); fell back to browser voice.`;
+          this.playBrowser(entry);
+          return;
+        }
+        this.lastError = message;
+        this.playNext();
+      }
+    })();
+  }
+
+  private playBrowser(entry: VoiceUtterance): void {
+    if (!this.synth) {
+      this.emit();
+      return;
+    }
     const utterance = this.createUtterance(entry.text);
     if (entry.actorId === "system") {
       utterance.pitch = 1;
@@ -608,7 +839,14 @@ export class VoiceEngine {
       this.playNext();
     };
     utterance.onend = finish;
-    utterance.onerror = finish;
+    utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
+      if (this.current?.utterance !== utterance) return;
+      const code = typeof event?.error === "string" ? event.error : "";
+      if (code && code !== "interrupted" && code !== "canceled") {
+        this.lastError = `Browser speech error: ${code}`;
+      }
+      finish();
+    };
     // Holding the utterance also keeps Chromium from collecting it before onend fires.
     this.current = { entry, utterance };
     this.watchdog = setTimeout(() => {
@@ -616,6 +854,9 @@ export class VoiceEngine {
       this.release();
       this.playNext();
     }, WATCHDOG_BASE_MS + entry.text.length * WATCHDOG_PER_CHAR_MS);
+    if (this.synth.paused) {
+      this.synth.resume();
+    }
     this.synth.speak(utterance);
     this.emit();
   }
@@ -631,20 +872,34 @@ export class VoiceEngine {
   }
 
   private persist(): void {
-    this.storage?.setItem(VOICE_STORAGE_KEY, JSON.stringify({ mode: this.mode, scope: this.scope, overrides: this.overrides }));
+    this.storage?.setItem(
+      VOICE_STORAGE_KEY,
+      JSON.stringify({
+        mode: this.mode,
+        scope: this.scope,
+        enginePreference: this.enginePreference,
+        overrides: this.overrides,
+        serverOverrides: this.serverOverrides,
+      }),
+    );
     this.emit();
   }
 
   private buildSnapshot(): VoiceSnapshot {
     return {
-      supported: this.synth !== null,
+      supported: this.isSupported(),
       enabled: this.enabled,
       mode: this.mode,
       scope: this.scope,
+      enginePreference: this.enginePreference,
+      activeEngine: this.activeEngine(),
+      serverConfig: this.serverConfig,
       speaking: this.current?.entry ?? null,
       queued: this.queue.length,
       voices: this.voices.map(({ voiceURI, name, lang, localService }) => ({ voiceURI, name, lang, localService })),
       overrides: this.overrides,
+      serverOverrides: this.serverOverrides,
+      lastError: this.lastError,
     };
   }
 

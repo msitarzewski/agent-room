@@ -106,6 +106,15 @@ func run() error {
 	go repo.RunOutbox(ctx, hub, func(err error) { slog.Error("event outbox dispatch failed", "error", err) })
 	go runArtifactGC(ctx, artifactStore, repo)
 	api := httpapi.New(service, authManager, hub, spa, artifactStore, cfg.MaxRequestBytes, cfg.MaxArtifactBytes, cfg.PublicURL, cfg.AllowedOrigins, cfg.TrustedProxyCIDRs, cfg.Dev)
+	if cfg.TTSURL != "" {
+		api.SetTTS(httpapi.TTSConfig{
+			URL:    cfg.TTSURL,
+			APIKey: cfg.TTSAPIKey,
+			Model:  cfg.TTSModel,
+			Voices: cfg.TTSVoices,
+			Format: cfg.TTSFormat,
+		})
+	}
 
 	publicListener, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
