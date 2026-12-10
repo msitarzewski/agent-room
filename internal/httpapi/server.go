@@ -40,6 +40,7 @@ type Server struct {
 	spa            http.Handler
 	artifacts      *artifacts.Store
 	maxArtifact    int64
+	tts            *ttsBackend
 }
 
 type Problem struct {
@@ -112,6 +113,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/brief", s.brief)
 	mux.HandleFunc("POST /api/v1/brief/acknowledge", s.acknowledgeBrief)
 	mux.HandleFunc("GET /api/v1/health/components", s.componentHealth)
+	mux.HandleFunc("GET /api/v1/voice/config", s.voiceConfig)
+	mux.HandleFunc("POST /api/v1/voice/speak", s.voiceSpeak)
 	mux.HandleFunc("GET /api/v1/stream", s.stream)
 	for path, kind := range map[string]domain.ResourceType{
 		"agents": domain.ResourceAgent, "runs": domain.ResourceRun, "sessions": domain.ResourceSession,

@@ -23,6 +23,7 @@ import type {
   SemanticEvent,
   SessionEnvelope,
   Task,
+  VoiceConfig,
   WorkSession,
   WorkspaceSnapshot,
 } from "./types";
@@ -262,4 +263,38 @@ export const api = {
     ),
   sendMessage: (projectId: string, body: string) =>
     mutate<ChatMessage>("/chat/messages", { body }, undefined, projectId),
+  voiceConfig: (signal?: AbortSignal) =>
+    request<VoiceConfig>("/voice/config", { signal }),
+  speakVoice: async (
+    payload: { text: string; actor_id?: string; voice?: string; speed?: number },
+    signal?: AbortSignal,
+  ): Promise<ArrayBuffer> => {
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      Accept: "audio/mpeg, audio/wav, audio/ogg, audio/*, application/octet-stream",
+    });
+    if (csrfToken) {
+      headers.set("X-CSRF-Token", csrfToken);
+    }
+    const response = await fetch(`${API_ROOT}/voice/speak`, {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!response.ok) {
+      let problem: Problem;
+      try {
+        problem = (await response.json()) as Problem;
+      } catch {
+        problem = { title: response.statusText || "Request failed", status: response.status };
+      }
+      if (response.status === 401) {
+        notifySessionExpired();
+      }
+      throw new ApiError({ ...problem, status: response.status });
+    }
+    return response.arrayBuffer();
+  },
 };

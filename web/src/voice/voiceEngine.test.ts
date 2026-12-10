@@ -118,9 +118,13 @@ describe("voice profiles", () => {
     }
   });
 
-  it("prefers local English voices and falls back gracefully", () => {
+  it("prefers local English voices, skips robotic Eloquence voices, ranks Premium/Enhanced first, and falls back gracefully", () => {
     const remote = fakeVoice("Google US English", "en-US", false);
-    expect(candidateVoices([remote, ava, daniel, amelie, bells])).toEqual([ava, daniel]);
+    const eloquence = { ...fakeVoice("Eddy (English (US))", "en-US", true), voiceURI: "com.apple.eloquence.en-US.Eddy" } as SpeechSynthesisVoice;
+    const premium = { ...fakeVoice("Zoe (Premium)", "en-US", true), voiceURI: "com.apple.voice.premium.en-US.Zoe" } as SpeechSynthesisVoice;
+    expect(candidateVoices([remote, ava, daniel, amelie, bells, eloquence])).toEqual([ava, daniel]);
+    expect(candidateVoices([ava, eloquence, premium, daniel])).toEqual([premium, ava, daniel]);
+    expect(candidateVoices([eloquence])).toEqual([eloquence]);
     expect(candidateVoices([remote, ava, amelie])).toEqual([ava, remote]);
     expect(candidateVoices([amelie, bells])).toEqual([amelie]);
     const silent = selectVoiceProfile("agent_claude", []);
@@ -301,9 +305,9 @@ describe("VoiceEngine", () => {
     }
   });
 
-  it("is off by default and confirms aloud when switched on", () => {
+  it("is off by default, defaults to all-projects scope, and confirms aloud when switched on", () => {
     const { engine, speech, hints } = setup();
-    expect(engine.getSnapshot()).toMatchObject({ supported: true, enabled: false, mode: "decisions", scope: "project" });
+    expect(engine.getSnapshot()).toMatchObject({ supported: true, enabled: false, mode: "decisions", scope: "all", enginePreference: "auto", activeEngine: "browser" });
     expect(engine.enqueue(next(), hints)).toBe("disabled");
     engine.setEnabled(true);
     engine.setEnabled(true);
@@ -323,7 +327,7 @@ describe("VoiceEngine", () => {
     expect(engine.getSnapshot()).toMatchObject({ queued: 1, speaking: { actorId: "agent_claude" } });
     const claude = speech.last();
     const expected = selectVoiceProfile("agent_claude", voices);
-    expect(claude).toMatchObject({ text: "Claude moved Wave 3 API gate to review.", pitch: expected.pitch, rate: expected.rate, voice: expected.voice, lang: expected.voice?.lang });
+    expect(claude).toMatchObject({ text: "In Agent Room, Claude moved Wave 3 API gate to review.", pitch: expected.pitch, rate: expected.rate, voice: expected.voice, lang: expected.voice?.lang });
     speech.finish();
     expect(speech.last()?.text).toBe("Codex in Agent Room: On it.");
     speech.finish();
@@ -418,6 +422,7 @@ describe("VoiceEngine", () => {
 
   it("skips the operator's own messages, other projects in project scope, and stale backlog", () => {
     const { engine, speech, hints } = listening();
+    engine.setScope("project", "project_alpha");
     expect(engine.enqueue(next({ actor_id: "human_operator" }), hints)).toBe("self");
     expect(engine.enqueue(next({ project_id: "project_beta", project_name: "Beta Lab" }), hints)).toBe("scope");
     expect(engine.enqueue(next({ occurred_at: new Date(NOW - VOICE_MAX_AGE_MS - 1).toISOString() }), hints)).toBe("stale");
@@ -501,27 +506,129 @@ describe("VoiceEngine", () => {
     expect(speech.texts()).toHaveLength(3);
   });
 
-  it("remembers mode, scope, and voice overrides but never the enabled state", () => {
+  it("remembers mode, scope, engine preference, and voice overrides but never the enabled state", () => {
     const first = setup();
     first.engine.setEnabled(true);
     first.engine.setMode("all");
-    first.engine.setScope("all");
+    first.engine.setScope("project", "project_alpha");
+    first.engine.setEnginePreference("browser");
     first.engine.setVoiceOverride("agent_codex", "urn:voice:Daniel");
     first.engine.setVoiceOverride("agent_pip", "urn:voice:Ava");
     first.engine.setVoiceOverride("agent_pip", null);
+    first.engine.setServerVoiceOverride("agent_claude", "coral");
+    first.engine.setServerVoiceOverride("agent_pip", "sage");
+    first.engine.setServerVoiceOverride("agent_pip", null);
     expect(JSON.parse(localStorage.getItem(VOICE_STORAGE_KEY) ?? "{}")).toEqual({
-      mode: "all", scope: "all", overrides: { agent_codex: "urn:voice:Daniel" },
+      mode: "all",
+      scope: "project",
+      enginePreference: "browser",
+      overrides: { agent_codex: "urn:voice:Daniel" },
+      serverOverrides: { agent_claude: "coral" },
     });
     const second = setup();
-    expect(second.engine.getSnapshot()).toMatchObject({ enabled: false, mode: "all", scope: "all", overrides: { agent_codex: "urn:voice:Daniel" } });
+    expect(second.engine.getSnapshot()).toMatchObject({
+      enabled: false,
+      mode: "all",
+      scope: "project",
+      enginePreference: "browser",
+      overrides: { agent_codex: "urn:voice:Daniel" },
+      serverOverrides: { agent_claude: "coral" },
+    });
     second.engine.attach();
     second.engine.speakNow(activity());
     expect(second.speech.last()?.voice?.name).toBe("Daniel");
 
     localStorage.setItem(VOICE_STORAGE_KEY, "{not json");
-    expect(setup().engine.getSnapshot()).toMatchObject({ mode: "decisions", scope: "project", overrides: {} });
-    localStorage.setItem(VOICE_STORAGE_KEY, JSON.stringify({ mode: "loud", scope: 3, overrides: { agent_pip: 7 } }));
-    expect(setup().engine.getSnapshot()).toMatchObject({ mode: "decisions", scope: "project", overrides: {} });
+    expect(setup().engine.getSnapshot()).toMatchObject({ mode: "decisions", scope: "all", enginePreference: "auto", overrides: {}, serverOverrides: {} });
+    localStorage.setItem(VOICE_STORAGE_KEY, JSON.stringify({ mode: "loud", scope: 3, enginePreference: "warp", overrides: { agent_pip: 7 } }));
+    expect(setup().engine.getSnapshot()).toMatchObject({ mode: "decisions", scope: "all", enginePreference: "auto", overrides: {}, serverOverrides: {} });
+  });
+
+  it("uses server neural TTS when configured, supports skip/abort, and falls back to browser speech on error", async () => {
+    const speech = fakeSpeech([fakeVoice("Ava"), fakeVoice("Daniel", "en-GB")]);
+    const remoteCalls: Array<{ text: string; actorId: string; voice?: string }> = [];
+    const playCalls: Array<{ bytes: number; aborted: boolean }> = [];
+    const releasers: Array<() => void> = [];
+    const speakRemote = vi.fn((input: { text: string; actorId: string; voice?: string }, signal: AbortSignal) => {
+      remoteCalls.push(input);
+      if (input.text.includes("FAILREMOTE")) return Promise.reject(new Error("Provider offline"));
+      if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+      return Promise.resolve(new Uint8Array([1, 2, 3, 4]).buffer);
+    });
+    const playAudioBuffer = vi.fn((buffer: ArrayBuffer, signal: AbortSignal) => new Promise<void>((resolve) => {
+      const record = { bytes: buffer.byteLength, aborted: false };
+      playCalls.push(record);
+      signal.addEventListener("abort", () => {
+        record.aborted = true;
+        resolve();
+      }, { once: true });
+      releasers.push(resolve);
+    }));
+    const engine = new VoiceEngine({
+      synth: speech.asSynth(),
+      createUtterance: speech.createUtterance,
+      speakRemote,
+      playAudioBuffer,
+      storage: localStorage,
+      now: () => NOW,
+    });
+    engine.attach();
+    engine.setServerConfig({ enabled: true, voices: ["coral", "ash", "nova"], format: "mp3" });
+    engine.setServerConfig({ enabled: true, voices: ["coral", "ash", "nova"], format: "mp3" });
+    engine.setServerVoiceOverride("agent_claude", "coral");
+    expect(engine.getSnapshot()).toMatchObject({ supported: true, activeEngine: "neural", serverConfig: { enabled: true, format: "mp3" } });
+
+    engine.testVoice("agent_claude");
+    await vi.waitFor(() => expect(playCalls).toHaveLength(1));
+    expect(remoteCalls[0]).toEqual({ text: "This is Claude, speaking in Agent Room.", actorId: "agent_claude", voice: "coral" });
+    expect(speech.spoken).toHaveLength(0);
+
+    // Skipping aborts active neural playback cleanly.
+    engine.skip();
+    expect(playCalls[0]?.aborted).toBe(true);
+    expect(engine.getSnapshot().speaking).toBeNull();
+
+    // Upstream failure falls back seamlessly to browser speech and surfaces lastError.
+    engine.speakNow(activity({ summary: "FAILREMOTE check" }));
+    await vi.waitFor(() => expect(speech.spoken).toHaveLength(1));
+    expect(engine.getSnapshot().lastError).toContain("Provider offline");
+    speech.finish();
+
+    // Switching to browser preference bypasses server TTS.
+    engine.setEnginePreference("browser");
+    expect(engine.getSnapshot().activeEngine).toBe("browser");
+    engine.testVoice("agent_codex");
+    expect(remoteCalls).toHaveLength(2);
+    expect(speech.last()?.text).toBe("This is Codex, speaking in Agent Room.");
+    speech.finish();
+
+    // Neural works even when browser speechSynthesis is absent.
+    const serverOnly = new VoiceEngine({ synth: null, speakRemote, playAudioBuffer, storage: null, now: () => NOW });
+    expect(serverOnly.getSnapshot().supported).toBe(false);
+    serverOnly.setServerConfig({ enabled: true, voices: ["nova"], format: "mp3" });
+    expect(serverOnly.getSnapshot()).toMatchObject({ supported: true, activeEngine: "neural" });
+    serverOnly.testVoice("agent_antigravity");
+    await vi.waitFor(() => expect(playCalls).toHaveLength(2));
+    releasers.pop()?.();
+    await vi.waitFor(() => expect(serverOnly.getSnapshot().speaking).toBeNull());
+  });
+
+  it("resumes paused browser synthesis and surfaces non-cancellation speech errors", () => {
+    const speech = fakeSpeech([fakeVoice("Ava")]);
+    const resume = vi.fn();
+    const synth = Object.assign(speech.asSynth(), { paused: true, resume });
+    const engine = new VoiceEngine({
+      synth,
+      createUtterance: speech.createUtterance,
+      storage: null,
+      now: () => NOW,
+    });
+    engine.attach();
+    engine.testVoice("agent_claude");
+    expect(resume).toHaveBeenCalledTimes(1);
+    const errCallback = speech.last()?.onerror as unknown as ((e: { error: string }) => void) | null;
+    errCallback?.({ error: "not-allowed" });
+    expect(engine.getSnapshot().lastError).toBe("Browser speech error: not-allowed");
   });
 
   it("follows the OS voice list and releases it on detach", () => {

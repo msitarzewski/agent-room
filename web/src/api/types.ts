@@ -418,3 +418,9 @@ export interface StreamMessage<T = unknown> {
   occurred_at: string;
   data?: T;
 }
+
+export interface VoiceConfig {
+  enabled: boolean;
+  voices: string[];
+  format: string;
+}

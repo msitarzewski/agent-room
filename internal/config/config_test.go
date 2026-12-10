@@ -284,3 +284,84 @@ func TestLoadAppliesFileAndCLIPrecedence(t *testing.T) {
 		t.Fatalf("subcommand flags were not forwarded: %v", subRest)
 	}
 }
+
+func TestTTSConfigParsingAndValidation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "db")
+	sessionFile := filepath.Join(dir, "session")
+	ttsKeyFile := filepath.Join(dir, "tts-key")
+	for file, content := range map[string]string{
+		dbFile:      "postgres://agentroom-test\n",
+		sessionFile: strings.Repeat("s", 32) + "\n",
+		ttsKeyFile:  "sk-test-tts-key\n",
+	} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := fromValues(map[string]string{
+		"AGENTROOM_MAX_REQUEST_BYTES":   "1048576",
+		"AGENTROOM_SHUTDOWN_TIMEOUT":    "20s",
+		"AGENTROOM_DATABASE_URL_FILE":   dbFile,
+		"AGENTROOM_SESSION_SECRET_FILE": sessionFile,
+		"AGENTROOM_HTTP_ADDR":           "127.0.0.1:8443",
+		"AGENTROOM_ADMIN_ADDR":          "127.0.0.1:9090",
+		"AGENTROOM_ADAPTER_ADDR":        "127.0.0.1:9091",
+		"AGENTROOM_PUBLIC_URL":          "http://127.0.0.1:8443",
+		"AGENTROOM_TTS_URL":             "http://127.0.0.1:8880/v1/audio/speech",
+		"AGENTROOM_TTS_API_KEY_FILE":    ttsKeyFile,
+		"AGENTROOM_TTS_MODEL":           "kokoro",
+		"AGENTROOM_TTS_VOICES":          "agent_claude=af_heart, agent_codex=am_michael, default=af_sky",
+		"AGENTROOM_TTS_FORMAT":          "OPUS",
+		"AGENTROOM_DEV":                 "true",
+	})
+	if err != nil {
+		t.Fatalf("fromValues: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate valid loopback TTS config: %v", err)
+	}
+	if cfg.TTSURL != "http://127.0.0.1:8880/v1/audio/speech" || cfg.TTSAPIKey != "sk-test-tts-key" ||
+		cfg.TTSModel != "kokoro" || cfg.TTSFormat != "opus" || cfg.TTSVoices["agent_claude"] != "af_heart" {
+		t.Fatalf("unexpected TTS config: %+v", cfg)
+	}
+
+	valid := validDevelopmentConfig()
+	valid.TTSURL = "https://api.openai.com/v1/audio/speech"
+	valid.TTSFormat = "mp3"
+	valid.TTSModel = "gpt-4o-mini-tts"
+	valid.TTSVoices = map[string]string{"agent_claude": "coral", "default": "alloy"}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("Validate https TTS config: %v", err)
+	}
+
+	invalidCases := map[string]func(*Config){
+		"remote-http":     func(c *Config) { c.TTSURL = "http://api.openai.com/v1/audio/speech" },
+		"userinfo":        func(c *Config) { c.TTSURL = "https://user:pass@api.openai.com/v1/audio/speech" },
+		"query":           func(c *Config) { c.TTSURL = "https://api.openai.com/v1/audio/speech?key=1" },
+		"fragment":        func(c *Config) { c.TTSURL = "https://api.openai.com/v1/audio/speech#frag" },
+		"scheme":          func(c *Config) { c.TTSURL = "file:///etc/passwd" },
+		"format":          func(c *Config) { c.TTSFormat = "flac" },
+		"model-control":   func(c *Config) { c.TTSModel = "tts-1\n" },
+		"model-long":      func(c *Config) { c.TTSModel = strings.Repeat("a", 129) },
+		"voice-bad-char":  func(c *Config) { c.TTSVoices = map[string]string{"agent_claude": "bad voice"} },
+		"actor-bad-char":  func(c *Config) { c.TTSVoices = map[string]string{"bad actor": "coral"} },
+	}
+	for name, mutate := range invalidCases {
+		t.Run(name, func(t *testing.T) {
+			c := valid
+			mutate(&c)
+			if err := c.Validate(); err == nil {
+				t.Fatalf("expected invalid TTS config %s to fail", name)
+			}
+		})
+	}
+
+	if _, err := parseKeyValueCSV("missing-equals"); err == nil {
+		t.Fatal("expected malformed CSV to fail")
+	}
+	if _, err := parseKeyValueCSV("agent_a=coral,agent_a=ash"); err == nil {
+		t.Fatal("expected duplicate CSV key to fail")
+	}
+}
