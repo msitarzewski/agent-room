@@ -1,6 +1,6 @@
 # Agent Room Memory Bank
 
-**Last updated:** 2026-11-29
+**Last updated:** 2026-12-10
 
 This index routes future sessions to the smallest useful context set. `boot.md` remains the founding product specification; the Memory Bank records working context, accepted decisions, implementation patterns, and operational procedures derived from it.
 
@@ -9,13 +9,14 @@ This index routes future sessions to the smallest useful context set. `boot.md` 
 1. [quick-start.md](./quick-start.md) — minimum project orientation
 2. [activeContext.md](./activeContext.md) — current state and pending decisions
 3. [progress.md](./progress.md) — roadmap and completion state
-4. [releases/multi-agent-waves.md](./releases/multi-agent-waves.md) — active next release plan
-5. [tasks/2026-11/README.md](./tasks/2026-11/README.md) — current month
+4. [releases/multi-agent-waves.md](./releases/multi-agent-waves.md) — completed M8/M9 checklist and open operational follow-ups
+5. [tasks/2026-12/README.md](./tasks/2026-12/README.md) — current month
 
 ## Recent Task Records
 
-- [Multi-project MCP, privacy hygiene, and runtime lineage](./tasks/2026-11/291126_multi-project-mcp-and-runtime-lineage.md) — PRs #10–#12: public privacy rules, 23-tool multi-project MCP (`list_projects`, `create_task`, `request_approval`), Inbox done-at-source separation, 6 runtimes + driver/worker lineage, and 3-agent local onboarding
-- [Multi-agent waves and cockpit integration](./releases/multi-agent-waves.md) — active release checklist covering foundation (live on `b9e1026`), external terminal-cockpit bridge, Milestone 8 wave/gate rollups, and operational follow-ups
+- [Portfolio activity, multi-agent waves, and ambient voice](./tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md) — PRs #14–#21: `/portfolio` **"What landed"** feed, fleet (`all_except`) tokens & `create_project`, human-only completion, Milestone 8 durable wave/gate rollups + `--batch-stdin` cockpit bridge, Milestone 9 MCP narration + interleaved Work+Chat + browser Ambient Voice, and README refresh (live on `4d72c48`)
+- [Multi-agent waves and cockpit integration](./releases/multi-agent-waves.md) — completed Milestone 8 & Milestone 9 checklist (`4d72c48`) and remaining operational follow-ups
+- [Multi-project MCP, privacy hygiene, and runtime lineage](./tasks/2026-11/291126_multi-project-mcp-and-runtime-lineage.md) — PRs #10–#12: public privacy rules, multi-project MCP (`list_projects`, `create_task`, `request_approval`), Inbox done-at-source separation, 6 runtimes + driver/worker lineage, and 3-agent local onboarding
 - [Agent MCP expansion and storage compaction](./tasks/2026-11/251126_mcp-and-storage-compaction.md) — `list_agents`/`overview`/`brief`/`timeline` MCP tools, `source_receipts` heartbeat deduplication, outbox pruning, and `/health` service-token visibility
 - [Observability and ops hardening](./tasks/2026-11/241126_observability-and-ops-hardening.md) — Sentry coverage/heartbeat throttling, CLI token-expiry checks, Attention brief wording, and shared-host backup/upgrade modes
 - [Timeline pagination and event-type filtering](./tasks/2026-11/181126_timeline-pagination.md) — chronological paging, project-wide type selection, and verification

@@ -1,8 +1,52 @@
 # Decisions
 
-**Last updated:** 2026-11-29
+**Last updated:** 2026-12-10
 
 Only accepted decisions belong here. Open technical choices remain in `techContext.md` and `build-deployment.md`.
+
+## 2026-12-07: Browser-Native Ambient Voice, MCP Narration Guidance & Interleaved Work + Chat
+
+**Status:** Accepted and implemented in PR #20 (`4d72c48`).
+
+**Context:** Connected agents were recording structured tasks, evidence, and reviews, but humans had to actively poll multiple views to feel the rhythm of live multi-agent work. The founding design called for ambient awareness and distinct agent voices without turning chat into a command bus or requiring cloud TTS API keys to get started.
+
+**Decision:**
+1. Publish concise narration guidance via MCP `ServerOptions.Instructions` encouraging connected agents to post short human-readable pulses via `send_chat_message` alongside structured tool calls.
+2. Add optional `project_id` filtering on `GET /api/v1/portfolio/activity` and MCP `list_portfolio_activity` (failing closed on unauthorized projects).
+3. Upgrade `/chat` into an interleaved **Work + Chat** room (preserving full multiline project chat bodies, filtering out raw runtime telemetry, offering **Work + Chat / Chat only** and **This project / All projects** toggles, and providing instant **Speak** replay).
+4. Implement an opt-in browser Web Speech Ambient Voice runtime (`web/src/voice/`) with deterministic per-agent voice/pitch/rate assignment, `Chat & decisions` vs `All progress` priority filtering, backlog priming, an 8-second per-agent progress cooldown, a 6-item queue cap, and a stuck-utterance watchdog.
+
+**Consequences:** Any browser with Web Speech (Safari, visionOS, Chromium) gets immediate zero-key ambient narration with zero server audio load; preferences remain local to the browser; chat stays strictly non-commanding. Server-side neural TTS (such as an optional OpenAI-compatible `/v1/audio/speech` adapter) can layer cleanly behind the same voice runtime later without exposing provider keys to browsers.
+
+**References:** `internal/httpapi/mcp.go`; `internal/httpapi/server.go`; `web/src/voice/voiceEngine.ts`; `web/src/voice/VoiceContext.tsx`; `web/src/pages/ChatPage.tsx`; `web/src/components/AppShell.tsx`; `tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md`.
+
+## 2026-12-07: Durable Wave/Hard-Gate Rollups & Portable Cockpit NDJSON Bridge
+
+**Status:** Accepted and implemented in PR #19 (`51a6060`).
+
+**Context:** Parallel multi-agent waves needed a durable way to group lanes and release-deciding hard gates across tasks, surface driver-worker trees in `/workspace`, and accept real-time tab status from any external terminal cockpit (tmux, Warp, iTerm, CI, or custom tab managers) without building an in-process PTY runner inside `agentroomd`.
+
+**Decision:** Add optional bounded `wave_id` (`<=128` chars) and `gate` boolean fields to `domain.Task`, validation in `internal/app/service.go`, and MCP `create_task` + OpenAPI without requiring a schema migration (stored in `resources.document` JSONB). Surface **Waves & hard gates** rollups and wave filtering on `/tasks` and compact wave + driver-worker lineage summaries in `/workspace`. Add `agentroomctl report --batch-stdin` (`internal/adapters/normalize.go` `CockpitLane.Normalize` + `BatchReport`) translating 7 normalized `cockpit_state` values into typed runtime observations through per-lane mode-`0700` durable queues.
+
+**Consequences:** Multi-agent wave coordination and external cockpit integration are portable for any open-source user without coupling Agent Room to a specific terminal emulator or compromising the no-in-process-execution boundary.
+
+**References:** `internal/domain/models.go`; `internal/app/service.go`; `internal/adapters/normalize.go`; `internal/adapters/reporter.go`; `cmd/agentroomctl/main.go`; `web/src/pages/TasksPage.tsx`; `web/src/pages/WorkspacePage.tsx`; `releases/multi-agent-waves.md`.
+
+## 2026-12-06: Fleet (`all_except`) Access, Agent Self-Onboarding, Human-Only Completion & Portfolio Activity
+
+**Status:** Accepted and implemented across PRs #14–#18 (`253b7ad`–`9792923`).
+
+**Context:** Managing static per-project allowlists for every agent token across 100+ projects created operational friction, agents needed a safe way to register new repositories, completion transitions needed hard server-side enforcement against non-human actors, expired browser sessions needed clean redirect recovery, and humans needed a single cross-project **"What landed"** activity view.
+
+**Decision:**
+1. Separate `/portfolio` from project-scoped `/workspace` (PR #14).
+2. Add `0004_fleet_access_and_projects.sql` introducing `fleet_access_enabled` on projects and `all_except` fleet service tokens (`agentroomctl service-token create-fleet`, `project fleet-access`), plus capability-gated MCP `create_project` (`project:create`) and `list_participants` (PR #15).
+3. Enforce human-only actors in `Service.TransitionTask` for `completed` and `archived` statuses (PR #16), and return the SPA to the sign-in threshold on `401` HTTP / `4401` WebSocket session expiry (PR #17).
+4. Add `0005_portfolio_activity_index.sql`, `GET /api/v1/portfolio/activity` + MCP `list_portfolio_activity` (clamped, non-heartbeat progress events across authorized projects), the `/portfolio` **"What landed"** feed, and an active-first `#project-id` picker (PR #18).
+
+**Consequences:** One fleet token per agent scales across active repositories while preserving explicit project exclusion and least-privilege capabilities; humans keep unambiguous control of task completion and fast situational awareness across the entire portfolio.
+
+**References:** `db/migrations/0004_fleet_access_and_projects.sql`; `db/migrations/0005_portfolio_activity_index.sql`; `internal/auth/manager.go`; `internal/app/service.go`; `internal/postgres/repository.go`; `internal/httpapi/server.go`; `internal/httpapi/mcp.go`; `web/src/pages/WorkspacePage.tsx`; `tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md`.
 
 ## 2026-11-28: Extended Runtimes, Driver/Worker Lineage, and External Terminal-Cockpit Boundary
 
