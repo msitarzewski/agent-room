@@ -2,7 +2,7 @@
 
 [![Security & Quality](https://github.com/msitarzewski/agent-room/actions/workflows/security.yml/badge.svg)](https://github.com/msitarzewski/agent-room/actions/workflows/security.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Go 1.26](https://img.shields.io/badge/Go-1.26.11-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go 1.26](https://img.shields.io/badge/Go-1.26.12-00ADD8?logo=go&logoColor=white)](go.mod)
 [![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-336791?logo=postgresql&logoColor=white)](db)
 [![MCP Streamable HTTP](https://img.shields.io/badge/MCP-Streamable_HTTP-6E40C9)](internal/httpapi/mcp.go)
 [![WebGPU / WebXR](https://img.shields.io/badge/Observatory-WebGPU_%7C_WebGL2_%7C_WebXR-111827)](web)
@@ -100,7 +100,7 @@ Read [boot.md](boot.md) for the full product and technical design, and [deploy/R
 
 ### Prerequisites
 
-- **Go** `1.26.11` (pinned in [`go.mod`](go.mod))
+- **Go** `1.26.12` (pinned in [`go.mod`](go.mod))
 - **Node.js** `24.8.0` and **npm** `11.6.0` (pinned in [`web/package.json`](web/package.json))
 - **Docker** with Compose (for loopback PostgreSQL 18 + local Dex OIDC)
 - **Git**, `curl`, and `jq`
