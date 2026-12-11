@@ -1192,7 +1192,7 @@ func TestIngestExtendedRuntimesAndLineageValidation(t *testing.T) {
 	service.ids = &testIDs{}
 	ctx := context.Background()
 
-	for _, runtimeName := range []string{"antigravity", "opencode", "pi"} {
+	for _, runtimeName := range []string{"antigravity", "opencode", "pi", "copilot"} {
 		agentActor := actor("agent_"+runtimeName, "event:ingest", "source:"+runtimeName)
 		agentPayload, _ := json.Marshal(domain.AgentObservation{
 			AgentID: agentActor.ID, InstanceID: runtimeName + "-mac", DisplayName: runtimeName,

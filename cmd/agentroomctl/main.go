@@ -241,7 +241,7 @@ func report(args []string) error {
 	flags := flag.NewFlagSet("report", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&options.ProjectID, "project-id", "", "authorized project ID")
-	flags.StringVar(&options.Runtime, "runtime", "codex", "codex, claude, hermes, antigravity, opencode, or pi")
+	flags.StringVar(&options.Runtime, "runtime", "codex", "codex, claude, hermes, antigravity, opencode, pi, or copilot")
 	flags.StringVar(&options.AgentID, "agent-id", "", "authenticated token actor ID")
 	flags.StringVar(&options.InstanceID, "instance-id", "", "stable reporter instance ID")
 	flags.StringVar(&options.DisplayName, "display-name", "", "agent display name")

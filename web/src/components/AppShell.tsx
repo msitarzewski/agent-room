@@ -4,6 +4,7 @@ import { useStream } from "../stream/StreamContext";
 import { useVoice } from "../voice/VoiceContext";
 import {
   candidateVoices,
+  FLEET_ACTORS,
   speakerName,
   type VoiceEnginePreference,
   type VoiceMode,
@@ -38,7 +39,6 @@ const VOICE_ENGINES: { value: VoiceEnginePreference; label: string }[] = [
   { value: "auto", label: "Neural" },
   { value: "browser", label: "Browser" },
 ];
-const VOICE_FLEET = ["agent_claude", "agent_codex", "agent_antigravity", "agent_pip"];
 
 /** Compact, opt-in ambient voice controls; nothing renders where the browser cannot speak. */
 function AmbientVoiceControls() {
@@ -133,7 +133,7 @@ function AmbientVoiceControls() {
             {voiceChoices.length > 0 ? (
               <div className="voice-menu__fleet">
                 <span className="voice-menu__label">Fleet voices</span>
-                {VOICE_FLEET.map((actorId) => {
+                {FLEET_ACTORS.map((actorId) => {
                   const name = speakerName(actorId);
                   const current = useNeuralVoices ? (voice.serverOverrides[actorId] ?? "") : (voice.overrides[actorId] ?? "");
                   return (

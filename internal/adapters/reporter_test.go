@@ -219,7 +219,7 @@ func TestReporterSupportsExtendedRuntimesAndDriverLineage(t *testing.T) {
 	}))
 	defer server.Close()
 
-	for _, runtimeName := range []string{"antigravity", "opencode", "pi"} {
+	for _, runtimeName := range []string{"antigravity", "opencode", "pi", "copilot"} {
 		options := reportFixture(t, server.URL)
 		options.Runtime = runtimeName
 		options.DriverAgentID = "agent_antigravity"

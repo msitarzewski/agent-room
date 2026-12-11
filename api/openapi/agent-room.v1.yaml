@@ -152,6 +152,7 @@ paths:
         "429": {$ref: "#/components/responses/TooManyRequests"}
         "502": {$ref: "#/components/responses/UnexpectedResponse"}
         "503": {$ref: "#/components/responses/ServiceUnavailable"}
+        "504": {$ref: "#/components/responses/UnexpectedResponse"}
   /workspace:
     get:
       operationId: getWorkspaceSnapshot

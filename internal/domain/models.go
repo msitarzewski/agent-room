@@ -240,7 +240,7 @@ func IsTaskObservationSource(system string) bool { return system == "sentry" || 
 // emit typed agent/session/run observations.
 func IsRuntimeObservationSource(system string) bool {
 	switch system {
-	case "codex", "claude", "hermes", "antigravity", "opencode", "pi":
+	case "codex", "claude", "hermes", "antigravity", "opencode", "pi", "copilot":
 		return true
 	default:
 		return false
