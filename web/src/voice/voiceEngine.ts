@@ -37,16 +37,28 @@ const KNOWN_SPEAKERS: Record<string, string> = {
   agent_antigravity: "Antigravity",
   agent_claude: "Claude",
   agent_codex: "Codex",
+  agent_copilot: "Copilot",
   agent_hermes: "Hermes",
   agent_opencode: "OpenCode",
   agent_pip: "Pip",
 };
+
+export const FLEET_ACTORS = [
+  "agent_claude",
+  "agent_codex",
+  "agent_antigravity",
+  "agent_copilot",
+  "agent_opencode",
+  "agent_pip",
+] as const;
 
 /** The core fleet gets reserved, well-separated voice slots so it stays distinct on a two-voice OS. */
 const FLEET_SLOTS: Record<string, { voice: number; pitch: number; rate: number; hue: number }> = {
   agent_claude: { voice: 0, pitch: 1, rate: 2, hue: 28 },
   agent_codex: { voice: 1, pitch: 5, rate: 4, hue: 168 },
   agent_antigravity: { voice: 2, pitch: 3, rate: 0, hue: 262 },
+  agent_copilot: { voice: 4, pitch: 2, rate: 3, hue: 204 },
+  agent_opencode: { voice: 5, pitch: 4, rate: 1, hue: 120 },
   agent_pip: { voice: 3, pitch: 7, rate: 6, hue: 326 },
 };
 
@@ -378,6 +390,7 @@ export interface VoiceEngineOptions {
 }
 
 interface StoredPreferences {
+  enabled: boolean;
   mode: VoiceMode;
   scope: VoiceScope;
   enginePreference: VoiceEnginePreference;
@@ -394,6 +407,7 @@ function readStringMap(raw: unknown): Record<string, string> {
 
 function readPreferences(storage: Pick<Storage, "getItem"> | null): StoredPreferences {
   const defaults: StoredPreferences = {
+    enabled: false,
     mode: "decisions",
     scope: "all",
     enginePreference: "auto",
@@ -410,6 +424,7 @@ function readPreferences(storage: Pick<Storage, "getItem"> | null): StoredPrefer
   }
   const record = asRecord(parsed);
   return {
+    enabled: record?.enabled === true,
     mode: record?.mode === "all" ? "all" : "decisions",
     scope: record?.scope === "project" ? "project" : "all",
     enginePreference: record?.enginePreference === "browser" ? "browser" : "auto",
@@ -455,7 +470,8 @@ export class VoiceEngine {
   private audioContext: AudioContext | null = null;
   private voices: SpeechSynthesisVoice[] = [];
   private serverConfig: VoiceConfig = DISABLED_SERVER_CONFIG;
-  private enabled = false;
+  private desiredEnabled: boolean;
+  private enabled: boolean;
   /** Until the first feed snapshot arrives, everything seen is backlog. */
   private primed = false;
   /** Event cursors are one global sequence; anything at or below this existed before listening began. */
@@ -468,6 +484,7 @@ export class VoiceEngine {
   private serverOverrides: Record<string, string>;
   private lastError: string | null = null;
   private attached = false;
+  private gestureArmed = false;
   private snapshot: VoiceSnapshot;
 
   constructor(options: VoiceEngineOptions = {}) {
@@ -478,11 +495,13 @@ export class VoiceEngine {
     this.storage = options.storage === undefined ? browserStorage() : options.storage;
     this.now = options.now ?? (() => Date.now());
     const preferences = readPreferences(this.storage);
+    this.desiredEnabled = preferences.enabled;
     this.mode = preferences.mode;
     this.scope = preferences.scope;
     this.enginePreference = preferences.enginePreference;
     this.overrides = preferences.overrides;
     this.serverOverrides = preferences.serverOverrides;
+    this.enabled = this.isSupported() && this.desiredEnabled;
     this.snapshot = this.buildSnapshot();
   }
 
@@ -493,18 +512,25 @@ export class VoiceEngine {
 
   getSnapshot = (): VoiceSnapshot => this.snapshot;
 
-  /** Start following the OS voice list; voices load asynchronously in Chromium. */
+  /** Start following the OS voice list and unlock audio on the first gesture if restored enabled. */
   attach = (): void => {
-    if (!this.synth || this.attached) return;
+    if (this.attached) return;
     this.attached = true;
-    this.synth.addEventListener("voiceschanged", this.refreshVoices);
-    this.refreshVoices();
+    if (this.synth) {
+      this.synth.addEventListener("voiceschanged", this.refreshVoices);
+      this.refreshVoices();
+    }
+    if (this.desiredEnabled) {
+      this.armGestureUnlock();
+    }
   };
 
   /** Silence and release browser resources when the signed-in shell unmounts. */
   detach = (): void => {
-    if (this.synth && this.attached) {
-      this.attached = false;
+    if (!this.attached) return;
+    this.attached = false;
+    this.disarmGestureUnlock();
+    if (this.synth) {
       this.synth.removeEventListener("voiceschanged", this.refreshVoices);
     }
     this.stop();
@@ -518,15 +544,22 @@ export class VoiceEngine {
     const next: VoiceConfig = config.enabled
       ? { enabled: true, voices: [...config.voices], format: config.format }
       : DISABLED_SERVER_CONFIG;
-    if (
-      next.enabled === this.serverConfig.enabled &&
+    const same = next.enabled === this.serverConfig.enabled &&
       next.format === this.serverConfig.format &&
       next.voices.length === this.serverConfig.voices.length &&
-      next.voices.every((voice, index) => voice === this.serverConfig.voices[index])
-    ) {
+      next.voices.every((voice, index) => voice === this.serverConfig.voices[index]);
+    if (same) return;
+    this.serverConfig = next;
+    const restoredEnabled = this.isSupported() && this.desiredEnabled;
+    if (restoredEnabled && !this.enabled) {
+      this.enabled = true;
+      this.primed = false;
+      if (this.attached) this.armGestureUnlock();
+    } else if (!this.isSupported() && this.enabled) {
+      this.enabled = false;
+      this.stop();
       return;
     }
-    this.serverConfig = next;
     this.emit();
   };
 
@@ -539,15 +572,20 @@ export class VoiceEngine {
 
   setEnabled = (enabled: boolean): void => {
     if (!this.isSupported() || enabled === this.enabled) return;
+    this.desiredEnabled = enabled;
     this.enabled = enabled;
     this.lastError = null;
     if (enabled) {
       this.primed = false;
+      this.disarmGestureUnlock();
       this.unlockAudio();
+      this.writeStorage();
       // Speaking inside the click gesture unlocks synthesis in Safari and visionOS.
       this.interrupt({ key: `system:${this.now()}`, projectId: null, actorId: "system", speaker: "Agent Room", text: "Ambient voice on.", priority: "escalation" });
       return;
     }
+    this.disarmGestureUnlock();
+    this.writeStorage();
     this.stop();
   };
 
@@ -871,10 +909,30 @@ export class VoiceEngine {
     }
   }
 
-  private persist(): void {
+  private onFirstGesture = (): void => {
+    this.disarmGestureUnlock();
+    this.unlockAudio();
+  };
+
+  private armGestureUnlock(): void {
+    if (this.gestureArmed || typeof window === "undefined") return;
+    this.gestureArmed = true;
+    window.addEventListener("pointerdown", this.onFirstGesture, { passive: true });
+    window.addEventListener("keydown", this.onFirstGesture, { passive: true });
+  }
+
+  private disarmGestureUnlock(): void {
+    if (!this.gestureArmed || typeof window === "undefined") return;
+    this.gestureArmed = false;
+    window.removeEventListener("pointerdown", this.onFirstGesture);
+    window.removeEventListener("keydown", this.onFirstGesture);
+  }
+
+  private writeStorage(): void {
     this.storage?.setItem(
       VOICE_STORAGE_KEY,
       JSON.stringify({
+        enabled: this.desiredEnabled,
         mode: this.mode,
         scope: this.scope,
         enginePreference: this.enginePreference,
@@ -882,6 +940,10 @@ export class VoiceEngine {
         serverOverrides: this.serverOverrides,
       }),
     );
+  }
+
+  private persist(): void {
+    this.writeStorage();
     this.emit();
   }
 

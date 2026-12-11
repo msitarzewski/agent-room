@@ -6,7 +6,7 @@ import { ActionFeedback, Freshness, PageHeader, RelativeTime, StatePanel, Status
 import { loadAllPages, useProjectResource } from "../hooks/useCollection";
 import { subscribeProjectChanges } from "../stream/StreamContext";
 import { useVoice } from "../voice/VoiceContext";
-import { activityKindLabel, agentHue, classifyActivity, narrateActivity, speakerName } from "../voice/voiceEngine";
+import { activityKindLabel, agentHue, classifyActivity, FLEET_ACTORS, narrateActivity, speakerName } from "../voice/voiceEngine";
 
 type RoomView = "work" | "chat";
 type RoomScope = "project" | "all";
@@ -21,7 +21,6 @@ interface RoomEntry {
 export const ROOM_ACTIVITY_WINDOW = "7d";
 export const ROOM_ACTIVITY_LIMIT = 60;
 export const ROOM_PORTFOLIO_REFRESH = 30_000;
-const FLEET = ["agent_claude", "agent_codex", "agent_antigravity", "agent_pip"];
 const VIEWS: { value: RoomView; label: string }[] = [
   { value: "work", label: "Work + Chat" },
   { value: "chat", label: "Chat only" },
@@ -116,7 +115,7 @@ export function ChatPage() {
   const selfId = session?.user.id;
   const nameOf = (actorId: string) => (actorId === selfId && session ? session.user.display_name : speakerName(actorId));
   const speakers = [...new Set(entries.map((entry) => entry.activity.actor_id).filter((actorId) => actorId && actorId !== selfId).reverse())];
-  const voiceBar = (speakers.length > 0 ? speakers : FLEET).slice(0, 6);
+  const voiceBar = [...new Set([...speakers, ...FLEET_ACTORS])].slice(0, 8);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();

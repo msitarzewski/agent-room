@@ -2,7 +2,7 @@
 
 [![Security & Quality](https://github.com/msitarzewski/agent-room/actions/workflows/security.yml/badge.svg)](https://github.com/msitarzewski/agent-room/actions/workflows/security.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Go 1.26](https://img.shields.io/badge/Go-1.26.11-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go 1.26](https://img.shields.io/badge/Go-1.26.12-00ADD8?logo=go&logoColor=white)](go.mod)
 [![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-336791?logo=postgresql&logoColor=white)](db)
 [![MCP Streamable HTTP](https://img.shields.io/badge/MCP-Streamable_HTTP-6E40C9)](internal/httpapi/mcp.go)
 [![WebGPU / WebXR](https://img.shields.io/badge/Observatory-WebGPU_%7C_WebGL2_%7C_WebXR-111827)](web)
@@ -100,7 +100,7 @@ Read [boot.md](boot.md) for the full product and technical design, and [deploy/R
 
 ### Prerequisites
 
-- **Go** `1.26.11` (pinned in [`go.mod`](go.mod))
+- **Go** `1.26.12` (pinned in [`go.mod`](go.mod))
 - **Node.js** `24.8.0` and **npm** `11.6.0` (pinned in [`web/package.json`](web/package.json))
 - **Docker** with Compose (for loopback PostgreSQL 18 + local Dex OIDC)
 - **Git**, `curl`, and `jq`
@@ -312,7 +312,7 @@ agentroomctl report \
   --adapter-url http://127.0.0.1:9091
 ```
 
-- **Dedicated ingestion token**: Keep separate from MCP tokens; grant only `event:ingest` plus `source:<runtime>` (`codex`, `claude`, `hermes`, `antigravity`, `opencode`, `pi`).
+- **Dedicated ingestion token**: Keep separate from MCP tokens; grant only `event:ingest` plus `source:<runtime>` (`codex`, `claude`, `hermes`, `antigravity`, `opencode`, `pi`, `copilot`).
 - **Session & lineage flags**: Codex defaults `--session-id` from `CODEX_THREAD_ID`; Antigravity defaults from `ANTIGRAVITY_CONVERSATION_ID`. Pass `--driver-agent-id` and `--parent-session-id` for subagent lineage, and `--run-id` / `--run-status` only for real bounded native runs.
 - **Presence & durability**: Presence expires after 5 minutes; send `--status idle --session-status idle` when work finishes. State directories require mode `0700`; token/state files require mode `0600`. Observations persist locally before sending, `--retry` drains queued bodies without fabricating activity, only HTTP `202` acknowledges delivery, and permanent invalid payloads stay quarantined. Send metadata only—never screen contents, prompts, or transcripts.
 
@@ -324,7 +324,7 @@ agentroomctl report \
 
 - **Agent narration**: Connected MCP agents are instructed to drop brief one-line pulses via `send_chat_message` when they claim work, change status, hit a blocker, finish, or need a decision, while structured tools record the real state transition.
 - **Work + Chat (`/chat`)**: Defaults to an interleaved room showing full multiline chat bubbles (in **This project** view) alongside compact narrated work cards backed by `GET /api/v1/portfolio/activity` (optionally filtered by `project_id`), refreshed live over WebSocket. Toggle between **Work + Chat** / **Chat only** and **This project** / **All projects**.
-- **Opt-in Ambient Voice**: Click **Listen** in the top bar to enable spoken narration across **All projects** by default (or narrow to **This project** in **Voice options**). Always off on page load until clicked.
+- **Opt-in Ambient Voice**: Click **Listen** in the top bar to enable spoken narration across **All projects** by default (or narrow to **This project** in **Voice options**). Your Listen preference, mode, scope, engine, and **Fleet voices** (Claude, Codex, Antigravity, Copilot, OpenCode, Pip) persist in browser `localStorage` and quietly resume listening across refreshes.
   - **Zero-key browser Web Speech (built-in)**: Uses your browser's `speechSynthesis` (Safari, visionOS, Chromium), automatically skipping robotic macOS Eloquence voices and prioritizing Premium/Enhanced on-device English voices, with per-agent **Fleet voices** selection in **Voice options**.
   - **Optional server-side Neural TTS (`POST /api/v1/voice/speak`)**: Point `AGENTROOM_TTS_URL` at any OpenAI-compatible `/v1/audio/speech` server—either a **self-hosted local neural engine** (like **Kokoro-FastAPI** on `http://127.0.0.1:8880/v1/audio/speech`) or a **cloud provider** (like OpenAI `https://api.openai.com/v1/audio/speech` with `AGENTROOM_TTS_API_KEY_FILE`). Optional `AGENTROOM_TTS_MODEL` (default `tts-1`), `AGENTROOM_TTS_FORMAT` (`mp3`/`wav`/`opus`), and `AGENTROOM_TTS_VOICES` (`agent_claude=af_heart,agent_codex=am_michael,...`) keep keys strictly on the server while streaming audio to Web Audio with automatic browser fallback.
   - **Modes & noise controls**: **Chat & decisions** *(default)* speaks chat, approvals, attention, coordination requests, completion claims, and `review`/`blocked` tasks; **All progress** adds task creation, claims, other transitions, and evidence. Never speaks heartbeats, primes backlog on enable/scope switch, applies an 8-second per-agent cooldown to routine progress (never delaying chat or decisions), caps the queue at 6 items, and recovers from stalled utterances. Click **Speak** on any room entry to replay immediately even while **Listen** is off.

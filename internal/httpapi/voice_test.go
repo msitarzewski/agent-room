@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/msitarzewski/agent-room/internal/auth"
 )
@@ -221,5 +222,33 @@ func TestVoiceSpeakValidationAndUpstreamGuards(t *testing.T) {
 	rateServer.voiceSpeak(limited, voiceTestRequest(http.MethodPost, "/api/v1/voice/speak", []byte(`{"text":"hello"}`)))
 	if limited.Code != http.StatusTooManyRequests {
 		t.Fatalf("31st request expected 429, got %d", limited.Code)
+	}
+
+	// Slow upstream stream returns 504 tts_timeout when deadline expires mid-body.
+	slowDone := make(chan struct{})
+	slowUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-slowDone:
+		}
+	}))
+	defer func() {
+		close(slowDone)
+		slowUpstream.Close()
+	}()
+	timeoutServer := New(nil, nil, nil, nil, nil, 1<<20, 1<<20, "https://agentroom.test", []string{"https://agentroom.test"}, nil, false)
+	timeoutServer.SetTTS(TTSConfig{URL: slowUpstream.URL, Client: slowUpstream.Client()})
+	timeoutReq := voiceTestRequest(http.MethodPost, "/api/v1/voice/speak", []byte(`{"text":"slow stream"}`))
+	reqCtx, cancel := context.WithTimeout(timeoutReq.Context(), 25*time.Millisecond)
+	defer cancel()
+	timeoutRec := httptest.NewRecorder()
+	timeoutServer.voiceSpeak(timeoutRec, timeoutReq.WithContext(reqCtx))
+	if timeoutRec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("slow stream expected 504, got %d (%s)", timeoutRec.Code, timeoutRec.Body.String())
 	}
 }

@@ -22,7 +22,7 @@ import {
 } from "./voiceEngine";
 
 const NOW = Date.parse("2026-12-07T12:00:00Z");
-const FLEET = ["agent_claude", "agent_codex", "agent_antigravity", "agent_pip"];
+const FLEET = ["agent_claude", "agent_codex", "agent_antigravity", "agent_copilot", "agent_opencode", "agent_pip"];
 
 function activity(overrides: Partial<PortfolioActivityItem> = {}): PortfolioActivityItem {
   return {
@@ -75,7 +75,7 @@ function listening(options: Parameters<typeof setup>[0] = {}) {
 
 describe("speaker names", () => {
   it("uses friendly names for the fleet and cleans every other actor", () => {
-    expect(FLEET.map(speakerName)).toEqual(["Claude", "Codex", "Antigravity", "Pip"]);
+    expect(FLEET.map(speakerName)).toEqual(["Claude", "Codex", "Antigravity", "Copilot", "OpenCode", "Pip"]);
     expect(speakerName("AGENT_CODEX")).toBe("Codex");
     expect(speakerName("agent_open_code")).toBe("Open Code");
     expect(speakerName("human_ada-lovelace")).toBe("Ada Lovelace");
@@ -86,7 +86,7 @@ describe("speaker names", () => {
 
   it("gives the fleet distinct, stable colors", () => {
     const hues = FLEET.map(agentHue);
-    expect(new Set(hues).size).toBe(4);
+    expect(new Set(hues).size).toBe(6);
     expect(agentHue("agent_someone_else")).toBe(agentHue("agent_someone_else"));
     expect(agentHue("agent_someone_else")).toBeGreaterThanOrEqual(0);
     expect(agentHue("agent_someone_else")).toBeLessThan(360);
@@ -101,8 +101,8 @@ describe("voice profiles", () => {
 
   it("keeps the fleet distinct even when the OS offers only two usable voices", () => {
     const profiles = FLEET.map((actorId) => selectVoiceProfile(actorId, [bells, ava, amelie, daniel]));
-    expect(new Set(profiles.map((profile) => `${profile.voice?.name}:${profile.pitch}:${profile.rate}`)).size).toBe(4);
-    expect(new Set(profiles.map((profile) => profile.pitch)).size).toBe(4);
+    expect(new Set(profiles.map((profile) => `${profile.voice?.name}:${profile.pitch}:${profile.rate}`)).size).toBe(6);
+    expect(new Set(profiles.map((profile) => profile.pitch)).size).toBe(6);
     expect(profiles.every((profile) => profile.voice === ava || profile.voice === daniel)).toBe(true);
   });
 
@@ -506,7 +506,7 @@ describe("VoiceEngine", () => {
     expect(speech.texts()).toHaveLength(3);
   });
 
-  it("remembers mode, scope, engine preference, and voice overrides but never the enabled state", () => {
+  it("remembers listen mode, priority mode, scope, engine preference, and voice overrides across reloads", () => {
     const first = setup();
     first.engine.setEnabled(true);
     first.engine.setMode("all");
@@ -519,6 +519,7 @@ describe("VoiceEngine", () => {
     first.engine.setServerVoiceOverride("agent_pip", "sage");
     first.engine.setServerVoiceOverride("agent_pip", null);
     expect(JSON.parse(localStorage.getItem(VOICE_STORAGE_KEY) ?? "{}")).toEqual({
+      enabled: true,
       mode: "all",
       scope: "project",
       enginePreference: "browser",
@@ -526,22 +527,28 @@ describe("VoiceEngine", () => {
       serverOverrides: { agent_claude: "coral" },
     });
     const second = setup();
+    // Restored enabled stays armed without blasting a spoken confirmation on page reload.
     expect(second.engine.getSnapshot()).toMatchObject({
-      enabled: false,
+      enabled: true,
       mode: "all",
       scope: "project",
       enginePreference: "browser",
       overrides: { agent_codex: "urn:voice:Daniel" },
       serverOverrides: { agent_claude: "coral" },
     });
+    expect(second.speech.spoken).toHaveLength(0);
     second.engine.attach();
+    window.dispatchEvent(new Event("pointerdown"));
     second.engine.speakNow(activity());
     expect(second.speech.last()?.voice?.name).toBe("Daniel");
+    second.engine.setEnabled(false);
+    expect(JSON.parse(localStorage.getItem(VOICE_STORAGE_KEY) ?? "{}")).toMatchObject({ enabled: false });
+    second.engine.detach();
 
     localStorage.setItem(VOICE_STORAGE_KEY, "{not json");
-    expect(setup().engine.getSnapshot()).toMatchObject({ mode: "decisions", scope: "all", enginePreference: "auto", overrides: {}, serverOverrides: {} });
-    localStorage.setItem(VOICE_STORAGE_KEY, JSON.stringify({ mode: "loud", scope: 3, enginePreference: "warp", overrides: { agent_pip: 7 } }));
-    expect(setup().engine.getSnapshot()).toMatchObject({ mode: "decisions", scope: "all", enginePreference: "auto", overrides: {}, serverOverrides: {} });
+    expect(setup().engine.getSnapshot()).toMatchObject({ enabled: false, mode: "decisions", scope: "all", enginePreference: "auto", overrides: {}, serverOverrides: {} });
+    localStorage.setItem(VOICE_STORAGE_KEY, JSON.stringify({ enabled: "yes", mode: "loud", scope: 3, enginePreference: "warp", overrides: { agent_pip: 7 } }));
+    expect(setup().engine.getSnapshot()).toMatchObject({ enabled: false, mode: "decisions", scope: "all", enginePreference: "auto", overrides: {}, serverOverrides: {} });
   });
 
   it("uses server neural TTS when configured, supports skip/abort, and falls back to browser speech on error", async () => {

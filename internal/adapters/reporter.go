@@ -60,7 +60,7 @@ const maxReportStateBytes = 8 << 20
 
 func validateReport(options *ReportOptions) (string, error) {
 	if !domain.IsRuntimeObservationSource(options.Runtime) {
-		return "", errors.New("report runtime must be codex, claude, hermes, antigravity, opencode, or pi")
+		return "", errors.New("report runtime must be codex, claude, hermes, antigravity, opencode, pi, or copilot")
 	}
 	for _, value := range []string{options.ProjectID, options.AgentID, options.InstanceID} {
 		if value == "" || len(value) > 512 || strings.ContainsAny(value, "\r\n\x00") {

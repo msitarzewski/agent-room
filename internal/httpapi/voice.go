@@ -17,7 +17,7 @@ import (
 const (
 	maxTTSTextRunes  = 500
 	maxTTSAudioBytes = 2 << 20
-	ttsUpstreamWait  = 15 * time.Second
+	ttsUpstreamWait  = 45 * time.Second
 )
 
 var (
@@ -27,6 +27,8 @@ var (
 		"agent_codex":       "ash",
 		"agent_antigravity": "nova",
 		"agent_pip":         "sage",
+		"agent_copilot":     "echo",
+		"agent_opencode":    "alloy",
 		"system":            "alloy",
 	}
 )
@@ -257,7 +259,18 @@ func (s *Server) voiceSpeak(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	audio, err := io.ReadAll(io.LimitReader(resp.Body, maxTTSAudioBytes+1))
-	if err != nil || len(audio) == 0 || len(audio) > maxTTSAudioBytes {
+	if err != nil {
+		if errors.Is(r.Context().Err(), context.Canceled) {
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			writeProblemStatus(w, http.StatusGatewayTimeout, "tts_timeout", "Text-to-speech provider timed out")
+			return
+		}
+		writeProblemStatus(w, http.StatusBadGateway, "tts_upstream_error", "Text-to-speech provider stream failed")
+		return
+	}
+	if len(audio) == 0 || len(audio) > maxTTSAudioBytes {
 		writeProblemStatus(w, http.StatusBadGateway, "tts_upstream_error", "Text-to-speech provider returned an invalid audio payload")
 		return
 	}

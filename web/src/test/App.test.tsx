@@ -1239,7 +1239,10 @@ describe("Agent Room application", () => {
       await user.click(within(controls).getByRole("button", { name: "This project" }));
       expect(within(controls).getByRole("button", { name: "All progress" })).toHaveAttribute("aria-pressed", "true");
       await user.selectOptions(within(controls).getByLabelText("Claude"), "urn:voice:Daniel");
+      expect(within(controls).getByLabelText("Copilot")).toBeInTheDocument();
+      expect(within(controls).getByLabelText("OpenCode")).toBeInTheDocument();
       expect(JSON.parse(localStorage.getItem(VOICE_STORAGE_KEY) ?? "{}")).toEqual({
+        enabled: true,
         mode: "all",
         scope: "project",
         enginePreference: "auto",

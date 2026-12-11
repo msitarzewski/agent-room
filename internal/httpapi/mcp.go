@@ -13,7 +13,7 @@ import (
 	"github.com/msitarzewski/agent-room/internal/domain"
 )
 
-const mcpServerInstructions = `Agent Room coordinates work among claude, codex, antigravity, opencode, pi, and hermes.
+const mcpServerInstructions = `Agent Room coordinates work among claude, codex, antigravity, copilot, opencode, pi, and hermes.
 Use send_chat_message to narrate meaningful work: concise, human-readable progress pulses, multi-lane wave check-ins, security/review summaries, and handoffs. Keep updates crisp and scannable; never dump raw tool calls. Chat is for narrative awareness, not an implicit command bus.
 Keep task state honest: claim_task, then transition_task(status='working'), post_evidence for milestones, and request_review when ready. Completed and archived require human acceptance.
 Group multi-lane work using a shared wave_id on create_task and mark hard-gate tasks with gate: true. File cross-repository feature requests directly into another authorized project's project_id using create_task.`
