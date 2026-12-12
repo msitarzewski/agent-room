@@ -255,20 +255,90 @@ export function narrateActivity(item: PortfolioActivityItem, speaker = speakerNa
   return { speaker, predicate, sentence: `${speaker} ${predicate}` };
 }
 
+const SPOKEN_UNIT_TOKEN = /^\d+(?:ms|sec|secs|min|mins|hr|hrs|kb|mb|gb|tb|kib|mib|gib|tib|hz|khz|mhz|ghz|kbps|mbps|px|rem|em|fps|dpi|p|k|m|b|x)$/i;
+
+function isOpaqueIdToken(token: string, inParens: boolean): boolean {
+  if (token.length < 5 || !/\d/.test(token)) return false;
+  if (SPOKEN_UNIT_TOKEN.test(token)) return false;
+  // Pure 5+ digit machine numbers (cursors, numeric commit prefixes, PIDs); keeps 4-digit years/ports.
+  if (/^\d+$/.test(token)) return true;
+  // 5+ char hex hashes/SHAs containing at least one digit and one hex letter (never matches English words).
+  if (/^[0-9a-f]+$/i.test(token) && /[a-f]/i.test(token)) return true;
+  // Inside parens or brackets, any 5+ char alphanumeric code with a digit (e.g. tab IDs like wqsp5, wna45) is an ID.
+  if (inParens) return true;
+  // Count letter<->digit transitions to catch opaque base36/base62 IDs (wp4a4, wd25r, DUwO0CIm) without eating python3/node22/gpt4o.
+  let transitions = 0;
+  let digits = 0;
+  let prevDigit = /\d/.test(token[0] ?? "");
+  if (prevDigit) digits += 1;
+  for (let i = 1; i < token.length; i += 1) {
+    const isDigit = /\d/.test(token[i] ?? "");
+    if (isDigit) digits += 1;
+    if (isDigit !== prevDigit) {
+      transitions += 1;
+      prevDigit = isDigit;
+    }
+  }
+  return (token.length >= 7 && transitions >= 2) || transitions >= 3 || (transitions >= 2 && digits >= 2);
+}
+
+function stripTokenIds(segment: string, inParens: boolean): string {
+  // Drop optional metadata glue ("cursor", "rev", "commit", "as", "at") directly before an opaque ID token.
+  return segment.replace(
+    /(?:(?:\b(?:as|at|in)\s+)?\b(?:cursor|rev|revision|sha|hash|commit|id|tab)\s+|\b(?:as|at)\s+)?\b([A-Za-z0-9]{5,})\b/gi,
+    (match, token: string) => {
+      if (!isOpaqueIdToken(token, inParens)) return match;
+      return "";
+    },
+  );
+}
+
+function stripMachineIds(value: string): string {
+  const withoutStructured = value
+    // Full UUIDs and 3+ segment hex IDs.
+    .replace(/\b(?:(?:as|at|in)\s+)?(?:(?:cursor|rev|revision|sha|hash|commit|id)\s+)?[0-9a-f]{4,}(?:-[0-9a-f]{4,}){2,}\b/gi, "")
+    // Explicit hash digests and 0x hex literals.
+    .replace(/\b(?:sha(?:1|256|384|512)|md5|blake2b?):[0-9a-f]{5,}\b/gi, "")
+    .replace(/\b0x[0-9a-f]{4,}\b/gi, "")
+    // Prefixed machine IDs such as sentry-39efe9ae..., task_a1b2c3d4, run-019283ab.
+    .replace(/\b(?:(?:as|at|in|for)\s+)?(?:sentry|task|run|session|req|request|approval|claim|evidence|event|project|msg|chat|commit|rev|sha|cursor|tab|worker|job|id)[-_:#=]+(?=[a-z0-9]*\d)[a-z0-9]{5,}\b/gi, "")
+    .replace(/\b[a-z]+[-_](?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{5,}\b/gi, "")
+    // Strip opaque IDs inside (...) and [...] first, then collapse empty/dangling wrappers.
+    .replace(/\(([^()]*)\)/g, (_, inner: string) => {
+      const cleaned = stripTokenIds(inner, true)
+        .replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, "")
+        .replace(/\s*,\s*,+/g, ", ")
+        .trim();
+      return cleaned ? `(${cleaned})` : "";
+    })
+    .replace(/\[([^[\]]*)\]/g, (_, inner: string) => {
+      const cleaned = stripTokenIds(inner, true)
+        .replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, "")
+        .replace(/\s*,\s*,+/g, ", ")
+        .trim();
+      return cleaned ? `[${cleaned}]` : "";
+    });
+  return stripTokenIds(withoutStructured, false);
+}
+
 function speakable(value: string): string {
-  const clean = value
-    // Unwrap markdown links [label](url) to just their spoken label before stripping bare URLs.
-    .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/gi, "$1")
-    .replace(/https?:\/\/\S+/gi, "link")
-    // Drop parenthetical cursor numbers and long hex/UUID tokens that read poorly aloud.
-    .replace(/\(\s*(?:cursor\s+)?(?:\d{6,}|[0-9a-f]{8,}(?:-[0-9a-f]{4,}){0,4})\s*\)/gi, "")
-    // Collapse deep slash/backslash/:: code paths to their readable tail segment.
-    .replace(/(?:[A-Za-z0-9_.-]*(?:\\|::|\/)){2,}([A-Za-z0-9_.-]+)/g, "$1")
+  const clean = stripMachineIds(
+    value
+      // Unwrap markdown links [label](url) to just their spoken label before stripping bare URLs.
+      .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/gi, "$1")
+      .replace(/https?:\/\/\S+/gi, "link")
+      // Unwrap inline code ticks so hashed/ID code spans are caught by machine-ID stripping.
+      .replace(/`/g, "")
+      // Collapse deep slash/backslash/:: code paths to their readable tail segment.
+      .replace(/(?:[A-Za-z0-9_.-]*(?:\\|::|\/)){2,}([A-Za-z0-9_.-]+)/g, "$1"),
+  )
     // Split long CamelCase identifiers (3+ humps) into natural words.
     .replace(/\b[A-Z][a-z]+(?:[A-Z][a-z]+){2,}\b/g, (token) => token.replace(/([a-z])([A-Z])/g, "$1 $2"))
     // Hyphenate compound agent names that neural TTS models otherwise mispronounce.
     .replace(/\bcopilot\b/gi, "Co-pilot")
-    .replace(/[`*_#>|~]+/g, " ")
+    .replace(/[*_#>|~]+/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/([,;:])\s*\./g, ".")
     .replace(/\s+/g, " ")
     .trim();
   if (clean.length <= SPOKEN_TEXT_LIMIT) return clean;
@@ -285,12 +355,15 @@ function sentence(value: string): string {
 /** "Codex in Agent Room: …" for chat, "Claude moved Wave 3 API gate to review." for work. */
 export function composeSpokenText(item: PortfolioActivityItem, options: { includeProject?: boolean } = {}): string {
   const narration = narrateActivity(item);
-  const project = clip(item.project_name) || item.project_id;
+  const project = speakable(clip(item.project_name) || item.project_id);
   if (item.type === "chat_message.created") {
-    return sentence(speakable(`${narration.speaker} in ${project}: ${clip(item.summary) || "sent an empty message"}`));
+    const raw = clip(item.summary);
+    const body = raw ? (speakable(raw) || "sent an update") : "sent an empty message";
+    const prefix = project ? `${narration.speaker} in ${project}` : narration.speaker;
+    return sentence(speakable(`${prefix}: ${body}`));
   }
   const line = speakable(narration.sentence);
-  return sentence(options.includeProject ? `In ${project}, ${line}` : line);
+  return sentence(speakable(options.includeProject && project ? `In ${project}, ${line}` : line));
 }
 
 function readString(record: Record<string, unknown> | undefined, key: string): string {
