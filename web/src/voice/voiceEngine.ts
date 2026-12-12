@@ -266,6 +266,8 @@ function speakable(value: string): string {
     .replace(/(?:[A-Za-z0-9_.-]*(?:\\|::|\/)){2,}([A-Za-z0-9_.-]+)/g, "$1")
     // Split long CamelCase identifiers (3+ humps) into natural words.
     .replace(/\b[A-Z][a-z]+(?:[A-Z][a-z]+){2,}\b/g, (token) => token.replace(/([a-z])([A-Z])/g, "$1 $2"))
+    // Hyphenate compound agent names that neural TTS models otherwise mispronounce.
+    .replace(/\bcopilot\b/gi, "Co-pilot")
     .replace(/[`*_#>|~]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -695,7 +697,14 @@ export class VoiceEngine {
     this.unlockAudio();
     this.lastError = null;
     const speaker = speakerName(actorId);
-    this.interrupt({ key: `test:${actorId}:${this.now()}`, projectId: null, actorId, speaker, text: `This is ${speaker}, speaking in Agent Room.`, priority: "escalation" });
+    this.interrupt({
+      key: `test:${actorId}:${this.now()}`,
+      projectId: null,
+      actorId,
+      speaker,
+      text: speakable(`This is ${speaker}, speaking in Agent Room.`),
+      priority: "escalation",
+    });
     return true;
   };
 
