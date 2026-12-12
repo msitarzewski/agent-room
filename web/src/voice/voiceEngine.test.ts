@@ -228,6 +228,8 @@ describe("narration", () => {
     expect(long.length).toBeLessThanOrEqual(220);
     expect(long.endsWith("…")).toBe(true);
     expect(composeSpokenText(activity({ project_name: "", summary: "Hi" }))).toBe("Codex in project alpha: Hi.");
+    expect(composeSpokenText(activity({ actor_id: "agent_copilot", summary: "Copilot finished the check" })))
+      .toBe("Co-pilot in Agent Room: Co-pilot finished the check.");
   });
 
   it("labels activity kinds for narrated cards", () => {
@@ -493,6 +495,9 @@ describe("VoiceEngine", () => {
     first?.onend?.();
     first?.onerror?.();
     expect(engine.getSnapshot().speaking?.actorId).toBe("agent_pip");
+    expect(engine.testVoice("agent_copilot")).toBe(true);
+    expect(speech.last()?.text).toBe("This is Co-pilot, speaking in Agent Room.");
+    expect(engine.getSnapshot().speaking).toMatchObject({ actorId: "agent_copilot", speaker: "Copilot" });
     speech.last()?.onerror?.();
     expect(engine.getSnapshot().speaking).toBeNull();
   });
