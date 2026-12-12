@@ -44,6 +44,7 @@ type Config struct {
 	TTSAPIKey         string
 	TTSModel          string
 	TTSVoices         map[string]string
+	TTSPronunciations map[string]string
 	TTSFormat         string
 	Dev               bool
 	ConfigPath        string
@@ -63,7 +64,7 @@ var known = map[string]struct{}{
 	"AGENTROOM_SHUTDOWN_TIMEOUT":   {}, "AGENTROOM_DATABASE_URL_FILE": {},
 	"AGENTROOM_SESSION_SECRET_FILE": {}, "AGENTROOM_OIDC_CLIENT_SECRET_FILE": {},
 	"AGENTROOM_TTS_URL": {}, "AGENTROOM_TTS_API_KEY_FILE": {},
-	"AGENTROOM_TTS_MODEL": {}, "AGENTROOM_TTS_VOICES": {}, "AGENTROOM_TTS_FORMAT": {},
+	"AGENTROOM_TTS_MODEL": {}, "AGENTROOM_TTS_VOICES": {}, "AGENTROOM_TTS_PRONUNCIATIONS": {}, "AGENTROOM_TTS_FORMAT": {},
 	"AGENTROOM_DEV": {},
 }
 
@@ -274,6 +275,10 @@ func fromValues(v map[string]string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("AGENTROOM_TTS_VOICES: %w", err)
 	}
+	ttsPronunciations, err := parseKeyValueCSV(v["AGENTROOM_TTS_PRONUNCIATIONS"])
+	if err != nil {
+		return Config{}, fmt.Errorf("AGENTROOM_TTS_PRONUNCIATIONS: %w", err)
+	}
 	return Config{
 		HTTPAddr: v["AGENTROOM_HTTP_ADDR"], AdminAddr: v["AGENTROOM_ADMIN_ADDR"], AdapterAddr: v["AGENTROOM_ADAPTER_ADDR"], PublicURL: v["AGENTROOM_PUBLIC_URL"],
 		AllowedOrigins: splitCSV(v["AGENTROOM_ALLOWED_ORIGINS"]), TrustedProxyCIDRs: splitCSV(v["AGENTROOM_TRUSTED_PROXY_CIDRS"]), OIDCIssuer: v["AGENTROOM_OIDC_ISSUER"],
@@ -286,6 +291,7 @@ func fromValues(v map[string]string) (Config, error) {
 		TTSURL: strings.TrimSpace(v["AGENTROOM_TTS_URL"]), TTSAPIKey: strings.TrimSpace(string(ttsAPIKey)),
 		TTSModel: defaultString(strings.TrimSpace(v["AGENTROOM_TTS_MODEL"]), "tts-1"),
 		TTSVoices: ttsVoices,
+		TTSPronunciations: ttsPronunciations,
 		TTSFormat: defaultString(strings.ToLower(strings.TrimSpace(v["AGENTROOM_TTS_FORMAT"])), "mp3"),
 		Dev: dev,
 	}, nil
@@ -415,6 +421,14 @@ func validateTTSConfig(c Config) error {
 	for actor, voice := range c.TTSVoices {
 		if !validVoiceToken(actor) || !validVoiceToken(voice) {
 			return fmt.Errorf("AGENTROOM_TTS_VOICES entry %q=%q contains invalid characters", actor, voice)
+		}
+	}
+	if len(c.TTSPronunciations) > 128 {
+		return errors.New("AGENTROOM_TTS_PRONUNCIATIONS may contain at most 128 entries")
+	}
+	for term, spoken := range c.TTSPronunciations {
+		if term == "" || len(term) > 64 || hasControlRune(term) || spoken == "" || len(spoken) > 128 || hasControlRune(spoken) {
+			return fmt.Errorf("AGENTROOM_TTS_PRONUNCIATIONS entry %q=%q is invalid", term, spoken)
 		}
 	}
 	return nil

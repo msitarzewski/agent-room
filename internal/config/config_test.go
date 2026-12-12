@@ -313,6 +313,7 @@ func TestTTSConfigParsingAndValidation(t *testing.T) {
 		"AGENTROOM_TTS_API_KEY_FILE":    ttsKeyFile,
 		"AGENTROOM_TTS_MODEL":           "kokoro",
 		"AGENTROOM_TTS_VOICES":          "agent_claude=af_heart, agent_codex=am_michael, default=af_sky",
+		"AGENTROOM_TTS_PRONUNCIATIONS":  "Kubectl=Kube-control, SQLite=Sequel-lite",
 		"AGENTROOM_TTS_FORMAT":          "OPUS",
 		"AGENTROOM_DEV":                 "true",
 	})
@@ -323,7 +324,8 @@ func TestTTSConfigParsingAndValidation(t *testing.T) {
 		t.Fatalf("Validate valid loopback TTS config: %v", err)
 	}
 	if cfg.TTSURL != "http://127.0.0.1:8880/v1/audio/speech" || cfg.TTSAPIKey != "sk-test-tts-key" ||
-		cfg.TTSModel != "kokoro" || cfg.TTSFormat != "opus" || cfg.TTSVoices["agent_claude"] != "af_heart" {
+		cfg.TTSModel != "kokoro" || cfg.TTSFormat != "opus" || cfg.TTSVoices["agent_claude"] != "af_heart" ||
+		cfg.TTSPronunciations["Kubectl"] != "Kube-control" || cfg.TTSPronunciations["SQLite"] != "Sequel-lite" {
 		t.Fatalf("unexpected TTS config: %+v", cfg)
 	}
 
@@ -347,6 +349,10 @@ func TestTTSConfigParsingAndValidation(t *testing.T) {
 		"model-long":      func(c *Config) { c.TTSModel = strings.Repeat("a", 129) },
 		"voice-bad-char":  func(c *Config) { c.TTSVoices = map[string]string{"agent_claude": "bad voice"} },
 		"actor-bad-char":  func(c *Config) { c.TTSVoices = map[string]string{"bad actor": "coral"} },
+		"pron-control":    func(c *Config) { c.TTSPronunciations = map[string]string{"Kubectl": "Kube\ncontrol"} },
+		"pron-term-long":  func(c *Config) { c.TTSPronunciations = map[string]string{strings.Repeat("a", 65): "short"} },
+		"pron-spoken-big": func(c *Config) { c.TTSPronunciations = map[string]string{"Kubectl": strings.Repeat("a", 129)} },
+		"pron-empty":      func(c *Config) { c.TTSPronunciations = map[string]string{"Kubectl": ""} },
 	}
 	for name, mutate := range invalidCases {
 		t.Run(name, func(t *testing.T) {

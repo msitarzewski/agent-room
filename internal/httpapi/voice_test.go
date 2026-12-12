@@ -142,6 +142,29 @@ func TestVoiceSpeakForwardsOpenAICompatibleRequestAndFormats(t *testing.T) {
 		}
 	}
 
+	// Custom server-side pronunciations apply whole-word, case-insensitively, longest-first.
+	server.SetTTS(TTSConfig{
+		URL:    upstream.URL,
+		Model:  "tts-1",
+		Format: "mp3",
+		Pronunciations: map[string]string{
+			"Kubectl":  "Kube-control",
+			"SQLite":   "Sequel-lite",
+			"Open API": "Open A P I",
+			"API":      "A P I",
+		},
+		Client: upstream.Client(),
+	})
+	pronRec := httptest.NewRecorder()
+	server.voiceSpeak(pronRec, voiceTestRequest(http.MethodPost, "/api/v1/voice/speak", []byte(`{"text":"Kubectl checked sqlite, Open API, and mykubectl.","actor_id":"agent_claude"}`)))
+	if pronRec.Code != http.StatusOK {
+		t.Fatalf("pronunciation speak status=%d body=%s", pronRec.Code, pronRec.Body.String())
+	}
+	wantInput := "Kube-control checked Sequel-lite, Open A P I, and mykubectl."
+	if captured.Input != wantInput {
+		t.Fatalf("captured.Input = %q, want %q", captured.Input, wantInput)
+	}
+
 	// Clearing TTS disables it again.
 	server.SetTTS(TTSConfig{})
 	if server.tts != nil {

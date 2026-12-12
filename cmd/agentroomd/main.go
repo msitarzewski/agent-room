@@ -108,11 +108,12 @@ func run() error {
 	api := httpapi.New(service, authManager, hub, spa, artifactStore, cfg.MaxRequestBytes, cfg.MaxArtifactBytes, cfg.PublicURL, cfg.AllowedOrigins, cfg.TrustedProxyCIDRs, cfg.Dev)
 	if cfg.TTSURL != "" {
 		api.SetTTS(httpapi.TTSConfig{
-			URL:    cfg.TTSURL,
-			APIKey: cfg.TTSAPIKey,
-			Model:  cfg.TTSModel,
-			Voices: cfg.TTSVoices,
-			Format: cfg.TTSFormat,
+			URL:            cfg.TTSURL,
+			APIKey:         cfg.TTSAPIKey,
+			Model:          cfg.TTSModel,
+			Voices:         cfg.TTSVoices,
+			Pronunciations: cfg.TTSPronunciations,
+			Format:         cfg.TTSFormat,
 		})
 	}
 
