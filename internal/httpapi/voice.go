@@ -8,9 +8,11 @@ import (
 	"hash/fnv"
 	"io"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -36,24 +38,27 @@ var (
 // TTSConfig configures an optional server-side OpenAI-compatible /v1/audio/speech
 // text-to-speech backend (such as local Kokoro-FastAPI, Piper, or OpenAI TTS).
 type TTSConfig struct {
-	URL    string
-	APIKey string
-	Model  string
-	Voices map[string]string
-	Format string
-	Client *http.Client
+	URL            string
+	APIKey         string
+	Model          string
+	Voices         map[string]string
+	Pronunciations map[string]string
+	Format         string
+	Client         *http.Client
 }
 
 type ttsBackend struct {
-	url         string
-	apiKey      string
-	model       string
-	format      string
-	contentType string
-	actorVoices map[string]string
-	voicePool   []string
-	allowed     map[string]struct{}
-	client      *http.Client
+	url             string
+	apiKey          string
+	model           string
+	format          string
+	contentType     string
+	actorVoices     map[string]string
+	voicePool       []string
+	allowed         map[string]struct{}
+	pronunciationRE *regexp.Regexp
+	pronunciations  map[string]string
+	client          *http.Client
 }
 
 type voiceConfigResponse struct {
@@ -135,17 +140,89 @@ func (s *Server) SetTTS(cfg TTSConfig) {
 			},
 		}
 	}
+	pronunciationRE, pronunciations := compilePronunciations(cfg.Pronunciations)
 	s.tts = &ttsBackend{
-		url:         url,
-		apiKey:      strings.TrimSpace(cfg.APIKey),
-		model:       model,
-		format:      format,
-		contentType: contentType,
-		actorVoices: actorVoices,
-		voicePool:   voicePool,
-		allowed:     allowed,
-		client:      client,
+		url:             url,
+		apiKey:          strings.TrimSpace(cfg.APIKey),
+		model:           model,
+		format:          format,
+		contentType:     contentType,
+		actorVoices:     actorVoices,
+		voicePool:       voicePool,
+		allowed:         allowed,
+		pronunciationRE: pronunciationRE,
+		pronunciations:  pronunciations,
+		client:          client,
 	}
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func compilePronunciations(entries map[string]string) (*regexp.Regexp, map[string]string) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	type pair struct {
+		term   string
+		spoken string
+	}
+	pairs := make([]pair, 0, len(entries))
+	lookup := make(map[string]string, len(entries))
+	for rawTerm, rawSpoken := range entries {
+		term := strings.TrimSpace(rawTerm)
+		spoken := strings.TrimSpace(rawSpoken)
+		if term == "" || spoken == "" {
+			continue
+		}
+		key := strings.ToLower(term)
+		if _, exists := lookup[key]; exists {
+			continue
+		}
+		lookup[key] = spoken
+		pairs = append(pairs, pair{term: term, spoken: spoken})
+	}
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if len(pairs[i].term) != len(pairs[j].term) {
+			return len(pairs[i].term) > len(pairs[j].term)
+		}
+		return pairs[i].term < pairs[j].term
+	})
+	parts := make([]string, 0, len(pairs))
+	for _, item := range pairs {
+		first, _ := utf8.DecodeRuneInString(item.term)
+		last, _ := utf8.DecodeLastRuneInString(item.term)
+		var part strings.Builder
+		if isWordRune(first) {
+			part.WriteString(`\b`)
+		}
+		part.WriteString(regexp.QuoteMeta(item.term))
+		if isWordRune(last) {
+			part.WriteString(`\b`)
+		}
+		parts = append(parts, part.String())
+	}
+	re, err := regexp.Compile("(?i)(?:" + strings.Join(parts, "|") + ")")
+	if err != nil {
+		return nil, nil
+	}
+	return re, lookup
+}
+
+func (b *ttsBackend) applyPronunciations(text string) string {
+	if b.pronunciationRE == nil {
+		return text
+	}
+	return b.pronunciationRE.ReplaceAllStringFunc(text, func(matched string) string {
+		if spoken, ok := b.pronunciations[strings.ToLower(matched)]; ok {
+			return spoken
+		}
+		return matched
+	})
 }
 
 func (b *ttsBackend) resolveVoice(actorID, requested string) (string, bool) {
@@ -215,9 +292,10 @@ func (s *Server) voiceSpeak(w http.ResponseWriter, r *http.Request) {
 		writeProblemStatus(w, http.StatusBadRequest, "invalid_voice", "requested voice is not configured")
 		return
 	}
+	spokenText := s.tts.applyPronunciations(text)
 	payload, err := json.Marshal(openAISpeechRequest{
 		Model:          s.tts.model,
-		Input:          text,
+		Input:          spokenText,
 		Voice:          voice,
 		ResponseFormat: s.tts.format,
 		Speed:          input.Speed,
