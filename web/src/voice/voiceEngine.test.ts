@@ -232,6 +232,29 @@ describe("narration", () => {
       .toBe("Co-pilot in Agent Room: Co-pilot finished the check.");
   });
 
+  it("strips commit hashes, UUIDs, long numeric IDs, and opaque codes while keeping real words and units", () => {
+    expect(composeSpokenText(activity({
+      summary: "All 5 fixes committed (1f65404), now in final re-check",
+    }))).toBe("Codex in Agent Room: All 5 fixes committed, now in final re-check.");
+    expect(composeSpokenText(activity({
+      summary: "Merged PR #26 as 8380271dd11a945f700676e8e4132fe60e156270 (cursor 1090556)",
+    }))).toBe("Codex in Agent Room: Merged PR 26.");
+    expect(composeSpokenText(activity({
+      summary: "Updated task 1aa9e741-b025-4ba4-ba00-2a8fc4ec94f0 for sentry-39efe9ae4a41150ac79a4c8c — 201 tests pass",
+    }))).toBe("Codex in Agent Room: Updated task — 201 tests pass.");
+    expect(composeSpokenText(activity({
+      summary: "Lane 2 (wqsp5, Runtime) checked wp4a4 and `task_a1b2c` [9d4f880] with 200ms latency, 448MiB RAM, python3 on port 8880 in 2026",
+    }))).toBe("Codex in Agent Room: Lane 2 (Runtime) checked and with 200ms latency, 448MiB RAM, python3 on port 8880 in 2026.");
+    expect(composeSpokenText(activity({
+      summary: "Digest sha256:09502dd92f6ac2381 and 0xdeadbeef verified on 50,000 rows",
+    }))).toBe("Codex in Agent Room: Digest and verified on 50,000 rows.");
+    expect(composeSpokenText(activity({
+      project_name: "",
+      project_id: "sentry-39efe9ae4a41150ac79a4c8c",
+      summary: "9d4f880",
+    }))).toBe("Codex: sent an update.");
+  });
+
   it("labels activity kinds for narrated cards", () => {
     expect(activityKindLabel({ type: "task.working" })).toBe("task → working");
     expect(activityKindLabel({ type: "task.transitioned", status: "review" })).toBe("task → review");
