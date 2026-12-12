@@ -257,11 +257,23 @@ export function narrateActivity(item: PortfolioActivityItem, speaker = speakerNa
 
 function speakable(value: string): string {
   const clean = value
+    // Unwrap markdown links [label](url) to just their spoken label before stripping bare URLs.
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/gi, "$1")
     .replace(/https?:\/\/\S+/gi, "link")
+    // Drop parenthetical cursor numbers and long hex/UUID tokens that read poorly aloud.
+    .replace(/\(\s*(?:cursor\s+)?(?:\d{6,}|[0-9a-f]{8,}(?:-[0-9a-f]{4,}){0,4})\s*\)/gi, "")
+    // Collapse deep slash/backslash/:: code paths to their readable tail segment.
+    .replace(/(?:[A-Za-z0-9_.-]*(?:\\|::|\/)){2,}([A-Za-z0-9_.-]+)/g, "$1")
+    // Split long CamelCase identifiers (3+ humps) into natural words.
+    .replace(/\b[A-Z][a-z]+(?:[A-Z][a-z]+){2,}\b/g, (token) => token.replace(/([a-z])([A-Z])/g, "$1 $2"))
     .replace(/[`*_#>|~]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return clean.length <= SPOKEN_TEXT_LIMIT ? clean : `${clean.slice(0, SPOKEN_TEXT_LIMIT - 1).trimEnd()}…`;
+  if (clean.length <= SPOKEN_TEXT_LIMIT) return clean;
+  const sliced = clean.slice(0, SPOKEN_TEXT_LIMIT - 1);
+  const lastSpace = sliced.lastIndexOf(" ");
+  const bounded = lastSpace > SPOKEN_TEXT_LIMIT * 0.6 ? sliced.slice(0, lastSpace) : sliced;
+  return `${bounded.trimEnd()}…`;
 }
 
 function sentence(value: string): string {
@@ -364,6 +376,7 @@ export interface VoiceSnapshot {
   voices: VoiceLike[];
   overrides: Record<string, string>;
   serverOverrides: Record<string, string>;
+  audioLocked: boolean;
   lastError: string | null;
 }
 
@@ -482,6 +495,7 @@ export class VoiceEngine {
   private enginePreference: VoiceEnginePreference;
   private overrides: Record<string, string>;
   private serverOverrides: Record<string, string>;
+  private audioLocked = false;
   private lastError: string | null = null;
   private attached = false;
   private gestureArmed = false;
@@ -712,17 +726,44 @@ export class VoiceEngine {
     return "none";
   }
 
-  private unlockAudio(): void {
-    if (!this.canUseNeural() || this.customAudioPlayer) return;
+  unlockAudio = (): void => {
+    if (this.customAudioPlayer) return;
     const Ctor = browserAudioContextCtor();
     if (!Ctor) return;
     try {
       if (!this.audioContext) this.audioContext = new Ctor();
-      if (this.audioContext.state === "suspended") {
-        void this.audioContext.resume().catch(() => {});
+      const ctx = this.audioContext;
+      // Starting a 1-sample silent buffer inside a click/key gesture reliably unlocks WebKit/Safari.
+      try {
+        const silent = ctx.createBuffer(1, 1, 22_050);
+        const src = ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(ctx.destination);
+        src.start(0);
+      } catch {
+        // Ignore silent-buffer unlock errors on stripped AudioContext mocks.
+      }
+      if (ctx.state === "running") {
+        this.clearAudioLocked();
+        return;
+      }
+      if (ctx.state === "suspended") {
+        void ctx.resume().then(() => {
+          if (this.audioContext === ctx && ctx.state === "running") {
+            this.clearAudioLocked();
+          }
+        }).catch(() => {});
       }
     } catch {
       // Ignore AudioContext init failures; playback will fall back to browser speech if available.
+    }
+  };
+
+  private clearAudioLocked(): void {
+    this.disarmGestureUnlock();
+    if (this.audioLocked) {
+      this.audioLocked = false;
+      this.emit();
     }
   }
 
@@ -735,8 +776,34 @@ export class VoiceEngine {
     if (!Ctor) throw new Error("Web Audio is unavailable");
     if (!this.audioContext) this.audioContext = new Ctor();
     const ctx = this.audioContext;
+    const isRunning = () => ctx.state === "running";
     if (ctx.state === "suspended") {
-      await ctx.resume();
+      if (!this.audioLocked) {
+        this.audioLocked = true;
+        this.armGestureUnlock();
+        this.emit();
+      }
+      await new Promise<void>((resolve) => {
+        if (signal.aborted || isRunning()) {
+          resolve();
+          return;
+        }
+        const finish = () => {
+          signal.removeEventListener("abort", finish);
+          ctx.removeEventListener?.("statechange", onStateChange);
+          resolve();
+        };
+        const onStateChange = () => {
+          if (isRunning()) finish();
+        };
+        signal.addEventListener("abort", finish, { once: true });
+        ctx.addEventListener?.("statechange", onStateChange);
+        void ctx.resume().then(() => {
+          if (isRunning()) finish();
+        }).catch(() => {});
+      });
+      if (signal.aborted) return;
+      if (isRunning()) this.clearAudioLocked();
     }
     if (signal.aborted) return;
     const decoded = await ctx.decodeAudioData(buffer.slice(0));
@@ -910,7 +977,6 @@ export class VoiceEngine {
   }
 
   private onFirstGesture = (): void => {
-    this.disarmGestureUnlock();
     this.unlockAudio();
   };
 
@@ -961,6 +1027,7 @@ export class VoiceEngine {
       voices: this.voices.map(({ voiceURI, name, lang, localService }) => ({ voiceURI, name, lang, localService })),
       overrides: this.overrides,
       serverOverrides: this.serverOverrides,
+      audioLocked: this.audioLocked,
       lastError: this.lastError,
     };
   }

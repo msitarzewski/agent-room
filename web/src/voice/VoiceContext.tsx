@@ -23,6 +23,7 @@ interface VoiceContextValue extends VoiceSnapshot {
   setServerVoiceOverride: (actorId: string, voice: string | null) => void;
   speakNow: (item: PortfolioActivityItem) => boolean;
   testVoice: (actorId: string) => boolean;
+  unlockAudio: () => void;
   skip: () => void;
   stop: () => void;
 }
@@ -111,6 +112,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     setServerVoiceOverride: engine.setServerVoiceOverride,
     speakNow: (item) => engine.speakNow(item, { activeProjectId: projectId }),
     testVoice: engine.testVoice,
+    unlockAudio: engine.unlockAudio,
     skip: engine.skip,
     stop: engine.stop,
   }), [snapshot, engine, projectId]);

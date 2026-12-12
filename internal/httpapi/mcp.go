@@ -14,7 +14,7 @@ import (
 )
 
 const mcpServerInstructions = `Agent Room coordinates work among claude, codex, antigravity, copilot, opencode, pi, and hermes.
-Use send_chat_message to narrate meaningful work: concise, human-readable progress pulses, multi-lane wave check-ins, security/review summaries, and handoffs. Keep updates crisp and scannable; never dump raw tool calls. Chat is for narrative awareness, not an implicit command bus.
+Agent Room chat is read aloud in a shared voice room. Use send_chat_message like talking to a teammate: summarize into 1-2 short, natural spoken sentences about what landed, what changed, or what you need. Put file paths, class or symbol names, cursor IDs, raw test output, and detailed checklists in post_evidence or task descriptions instead of dumping them into chat. Chat is for narrative awareness, not an implicit command bus.
 Keep task state honest: claim_task, then transition_task(status='working'), post_evidence for milestones, and request_review when ready. Completed and archived require human acceptance.
 Group multi-lane work using a shared wave_id on create_task and mark hard-gate tasks with gate: true. File cross-repository feature requests directly into another authorized project's project_id using create_task.`
 
@@ -407,7 +407,7 @@ func (s *Server) mcpHandler() http.Handler {
 				output, err := mcpMutationResult(result, err)
 				return nil, output, err
 			})
-		mcp.AddTool(server, &mcp.Tool{Name: "send_chat_message", Description: "Share concise, human-readable progress updates, multi-lane wave check-ins, security/review summaries, or handoffs. Keep messages scannable; chat is not an implicit command bus."},
+		mcp.AddTool(server, &mcp.Tool{Name: "send_chat_message", Description: "Post a brief, natural spoken summary (1-2 short sentences) to the voice-narrated team chat. Put file paths, symbol names, cursor IDs, and detailed logs in post_evidence instead. Chat is not an implicit command bus."},
 			func(ctx context.Context, _ *mcp.CallToolRequest, input mcpChatInput) (*mcp.CallToolResult, mcpMutationOutput, error) {
 				projectID, err := resolveProject(ctx, input.ProjectID)
 				if err != nil {
