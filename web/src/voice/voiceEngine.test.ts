@@ -220,6 +220,10 @@ describe("narration", () => {
   it("makes untrusted text speakable and bounded", () => {
     const text = composeSpokenText(activity({ summary: "**Done** — see https://example.test/run/42 and `make test`" }));
     expect(text).toBe("Codex in Agent Room: Done — see link and make test.");
+    const technical = composeSpokenText(activity({
+      summary: "Updated [policy doc](https://example.test/p) (1089234) for App\\Services\\Billing\\CreativeMediaApproval in /var/www/app/config.go",
+    }));
+    expect(technical).toBe("Codex in Agent Room: Updated policy doc for Creative Media Approval in config.go.");
     const long = composeSpokenText(activity({ summary: "word ".repeat(120) }));
     expect(long.length).toBeLessThanOrEqual(220);
     expect(long.endsWith("…")).toBe(true);
@@ -636,6 +640,66 @@ describe("VoiceEngine", () => {
     const errCallback = speech.last()?.onerror as unknown as ((e: { error: string }) => void) | null;
     errCallback?.({ error: "not-allowed" });
     expect(engine.getSnapshot().lastError).toBe("Browser speech error: not-allowed");
+  });
+
+  it("surfaces audioLocked when Web Audio is suspended after reload and resumes playback on unlockAudio", async () => {
+    const listeners = new Set<() => void>();
+    let playedBuffers = 0;
+    let resolveResume: (() => void) | null = null;
+    class SuspendedAudioContext {
+      state: AudioContextState = "suspended";
+      destination = {} as AudioDestinationNode;
+      addEventListener(_type: string, cb: () => void) { listeners.add(cb); }
+      removeEventListener(_type: string, cb: () => void) { listeners.delete(cb); }
+      resume = vi.fn(() => new Promise<void>((resolve) => {
+        if (this.state === "running") {
+          resolve();
+          return;
+        }
+        resolveResume = () => {
+          this.state = "running";
+          listeners.forEach((cb) => cb());
+          resolve();
+        };
+      }));
+      createBuffer = vi.fn(() => ({}) as AudioBuffer);
+      decodeAudioData = vi.fn(() => Promise.resolve({ duration: 1 } as AudioBuffer));
+      createBufferSource = vi.fn(() => {
+        const src = {
+          buffer: null as AudioBuffer | null,
+          onended: null as (() => void) | null,
+          connect: vi.fn(),
+          start: vi.fn(() => {
+            if (src.buffer && "duration" in src.buffer) {
+              playedBuffers += 1;
+              queueMicrotask(() => src.onended?.());
+            }
+          }),
+          stop: vi.fn(),
+        };
+        return src as unknown as AudioBufferSourceNode;
+      });
+      close = vi.fn(() => Promise.resolve());
+    }
+    const previousAudioContext = window.AudioContext;
+    Object.defineProperty(window, "AudioContext", { value: SuspendedAudioContext, configurable: true, writable: true });
+    try {
+      const speakRemote = vi.fn(() => Promise.resolve(new Uint8Array([1, 2, 3, 4]).buffer));
+      const engine = new VoiceEngine({ synth: null, speakRemote, storage: null, now: () => NOW });
+      engine.setServerConfig({ enabled: true, voices: ["af_heart"], format: "mp3" });
+      engine.attach();
+      engine.setEnabled(true);
+      await vi.waitFor(() => expect(engine.getSnapshot().audioLocked).toBe(true));
+      expect(playedBuffers).toBe(0);
+      // User clicks Unmute audio (or anywhere on page) -> resumes suspended context & plays waiting audio!
+      const unlock = resolveResume as (() => void) | null;
+      unlock?.();
+      await vi.waitFor(() => expect(engine.getSnapshot().audioLocked).toBe(false));
+      await vi.waitFor(() => expect(playedBuffers).toBe(1));
+      engine.detach();
+    } finally {
+      Object.defineProperty(window, "AudioContext", { value: previousAudioContext, configurable: true, writable: true });
+    }
   });
 
   it("follows the OS voice list and releases it on detach", () => {

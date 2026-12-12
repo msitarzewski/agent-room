@@ -90,6 +90,11 @@ function AmbientVoiceControls() {
       {voice.enabled || speaking ? (
         <span className="voice-now" title={speaking?.text}>{speaking ? speaking.speaker : "Listening"}</span>
       ) : null}
+      {voice.audioLocked ? (
+        <button className="button button--compact button--primary" type="button" onClick={voice.unlockAudio}>
+          Unmute audio
+        </button>
+      ) : null}
       {speaking ? (
         <button className="button button--compact button--secondary" type="button" onClick={voice.skip}>Skip</button>
       ) : null}
