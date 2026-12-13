@@ -87,7 +87,7 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
   const { projects, setProjectId } = useAuth();
   const stream = useStream();
   const voice = useVoice();
-  const [fullScreen, setFullScreen] = useState(
+  const [stageMode, setStageMode] = useState(
     () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("stage") === "1",
   );
   const [windowKey, setWindowKey] = useState<PortfolioActivityWindow>("24h");
@@ -102,7 +102,6 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const controllerRef = useRef<AbortController | null>(null);
   const windowRef = useRef<PortfolioActivityWindow>(windowKey);
-  const wasNativeFullscreenRef = useRef(false);
 
   const syncStageQuery = useCallback((active: boolean) => {
     if (typeof window === "undefined") return;
@@ -112,50 +111,32 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
     window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
   }, []);
 
-  const exitFullScreen = useCallback(() => {
-    setFullScreen(false);
+  const exitStage = useCallback(() => {
+    setStageMode(false);
     syncStageQuery(false);
-    wasNativeFullscreenRef.current = false;
-    if (typeof document !== "undefined" && document.fullscreenElement && typeof document.exitFullscreen === "function") {
-      void document.exitFullscreen().catch(() => {});
-    }
   }, [syncStageQuery]);
 
-  const enterFullScreen = useCallback(() => {
-    setFullScreen(true);
+  const enterStage = useCallback(() => {
+    setStageMode(true);
     syncStageQuery(true);
-    if (typeof document !== "undefined" && !document.fullscreenElement && typeof document.documentElement.requestFullscreen === "function") {
-      void document.documentElement.requestFullscreen()
-        .then(() => { wasNativeFullscreenRef.current = true; })
-        .catch(() => { wasNativeFullscreenRef.current = false; });
-    }
   }, [syncStageQuery]);
 
   useEffect(() => {
-    if (!fullScreen || typeof document === "undefined") return;
+    if (!stageMode || typeof document === "undefined") return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        exitFullScreen();
-      }
-    };
-    const onFullscreenChange = () => {
-      if (wasNativeFullscreenRef.current && !document.fullscreenElement) {
-        wasNativeFullscreenRef.current = false;
-        setFullScreen(false);
-        syncStageQuery(false);
+        exitStage();
       }
     };
     document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("fullscreenchange", onFullscreenChange);
     return () => {
       document.body.style.overflow = previousOverflow;
       document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("fullscreenchange", onFullscreenChange);
     };
-  }, [fullScreen, exitFullScreen, syncStageQuery]);
+  }, [stageMode, exitStage]);
 
   const loadActivity = useCallback((nextWindow: PortfolioActivityWindow, showSpinner: boolean) => {
     controllerRef.current?.abort();
@@ -281,7 +262,7 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
   );
 
   const openProject = (id: string) => {
-    if (fullScreen) exitFullScreen();
+    if (stageMode) exitStage();
     setProjectId(id);
     navigate(`/workspace?project=${encodeURIComponent(id)}`);
   };
@@ -350,7 +331,12 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
               })
             )}
             {showTick ? (
-              <text className="activity-rhythm__tick" x={x + barW / 2} y={heightPx + 16} textAnchor="middle">
+              <text
+                className="activity-rhythm__tick"
+                x={index === 0 ? 0 : index === buckets.length - 1 ? chartWidth : x + barW / 2}
+                y={heightPx + 16}
+                textAnchor={index === 0 ? "start" : index === buckets.length - 1 ? "end" : "middle"}
+              >
                 {bucket.label}
               </text>
             ) : null}
@@ -360,13 +346,13 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
     </svg>
   );
 
-  if (fullScreen) {
+  if (stageMode) {
     return (
       <div
         className={speaking ? "activity-stage-overlay activity-stage-overlay--speaking" : "activity-stage-overlay"}
         style={speaking ? hueStyle(speaking.actorId) : undefined}
         role="region"
-        aria-label="Full-screen real-time activity stage"
+        aria-label="Full-window real-time activity stage"
       >
         <header className="stage-topbar">
           <div className="stage-topbar__status">
@@ -419,9 +405,9 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
             <button
               className="button button--compact button--secondary"
               type="button"
-              onClick={exitFullScreen}
+              onClick={exitStage}
             >
-              Exit full screen
+              Exit stage
             </button>
           </div>
         </header>
@@ -646,10 +632,10 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
             <button
               className="button button--primary"
               type="button"
-              aria-pressed={fullScreen}
-              onClick={enterFullScreen}
+              aria-pressed={stageMode}
+              onClick={enterStage}
             >
-              Full screen
+              Stage view
             </button>
             <button
               className="button button--secondary"

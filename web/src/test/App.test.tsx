@@ -1349,22 +1349,25 @@ describe("Agent Room application", () => {
       await user.click(screen.getByRole("button", { name: "Reset filters" }));
       expect(screen.getByText("202 tests verified cleanly.")).toBeInTheDocument();
 
-      // Entering Full screen opens the focused real-time stage and updates ?stage=1; Escape and Exit close it cleanly.
-      await user.click(screen.getByRole("button", { name: "Full screen" }));
-      const stage = await screen.findByRole("region", { name: "Full-screen real-time activity stage" });
+      // Entering Stage view fills the browser window (without OS fullscreen takeover) and updates ?stage=1; Escape and Exit close it cleanly.
+      const requestFullscreen = vi.fn(() => Promise.resolve());
+      Object.defineProperty(document.documentElement, "requestFullscreen", { value: requestFullscreen, configurable: true, writable: true });
+      await user.click(screen.getByRole("button", { name: "Stage view" }));
+      const stage = await screen.findByRole("region", { name: "Full-window real-time activity stage" });
+      expect(requestFullscreen).not.toHaveBeenCalled();
       expect(window.location.search).toContain("stage=1");
       expect(within(stage).getByRole("region", { name: "Full-screen live voice stage" })).toBeInTheDocument();
       expect(within(stage).getByRole("region", { name: "Real-time stream" })).toBeInTheDocument();
       expect((await axe(container)).violations).toEqual([]);
       await user.keyboard("{Escape}");
-      expect(screen.queryByRole("region", { name: "Full-screen real-time activity stage" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Full-window real-time activity stage" })).not.toBeInTheDocument();
       expect(window.location.search).not.toContain("stage=1");
 
-      // Re-entering and exiting via the Exit full screen button works as well.
-      await user.click(screen.getByRole("button", { name: "Full screen" }));
-      expect(await screen.findByRole("region", { name: "Full-screen real-time activity stage" })).toBeInTheDocument();
-      await user.click(screen.getByRole("button", { name: "Exit full screen" }));
-      expect(screen.queryByRole("region", { name: "Full-screen real-time activity stage" })).not.toBeInTheDocument();
+      // Re-entering and exiting via the Exit stage button works as well.
+      await user.click(screen.getByRole("button", { name: "Stage view" }));
+      expect(await screen.findByRole("region", { name: "Full-window real-time activity stage" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Exit stage" }));
+      expect(screen.queryByRole("region", { name: "Full-window real-time activity stage" })).not.toBeInTheDocument();
 
       // Clicking Chat (All) in Portfolio nav keeps All projects selected and scopes Chat to all projects.
       await user.click(within(screen.getByRole("navigation", { name: "Primary navigation" })).getByRole("link", { name: /Chat \(All\)/ }));
