@@ -730,6 +730,76 @@ describe("VoiceEngine", () => {
     }
   });
 
+  it("exposes live queue preview and audio levels from AnalyserNode, synthetic speech, and idle states", async () => {
+    const { engine, speech, hints } = listening();
+    // Idle listening returns gentle non-zero levels; muted returns flat 0.06 baseline.
+    const idleLevels = engine.getAudioLevels(8);
+    expect(idleLevels).toHaveLength(8);
+    expect(idleLevels.every((v) => v >= 0.06 && v <= 0.2)).toBe(true);
+
+    expect(engine.enqueue(next({ actor_id: "agent_claude", summary: "First update" }), hints)).toBe("queued");
+    expect(engine.enqueue(next({ actor_id: "agent_codex", summary: "Second update" }), hints)).toBe("queued");
+    expect(engine.getSnapshot().queuePreview).toHaveLength(1);
+    expect(engine.getSnapshot().queuePreview[0]).toMatchObject({ speaker: "Codex", text: "Codex in Agent Room: Second update." });
+
+    const synthLevels = engine.getAudioLevels(8);
+    expect(synthLevels.some((v) => v > 0.15)).toBe(true);
+    speech.finish();
+    expect(engine.getSnapshot().queuePreview).toHaveLength(0);
+    speech.finish();
+    engine.setEnabled(false);
+    expect(engine.getAudioLevels(4)).toEqual([0.06, 0.06, 0.06, 0.06]);
+
+    // Neural Web Audio AnalyserNode FFT sampling.
+    let finishBuffer: (() => void) | null = null;
+    class AnalyserAudioContext {
+      state: AudioContextState = "running";
+      destination = {} as AudioDestinationNode;
+      createBuffer = vi.fn(() => ({}) as AudioBuffer);
+      decodeAudioData = vi.fn(() => Promise.resolve({ duration: 1 } as AudioBuffer));
+      createAnalyser = vi.fn(() => ({
+        fftSize: 64,
+        smoothingTimeConstant: 0.72,
+        frequencyBinCount: 32,
+        connect: vi.fn(),
+        getByteFrequencyData: vi.fn((out: Uint8Array) => {
+          out.fill(200);
+        }),
+      }) as unknown as AnalyserNode);
+      createBufferSource = vi.fn(() => {
+        const src = {
+          buffer: null as AudioBuffer | null,
+          onended: null as (() => void) | null,
+          connect: vi.fn(),
+          start: vi.fn(() => {
+            if (src.buffer && "duration" in src.buffer) {
+              finishBuffer = () => src.onended?.();
+            }
+          }),
+          stop: vi.fn(),
+        };
+        return src as unknown as AudioBufferSourceNode;
+      });
+    }
+    const previousAudioContext = window.AudioContext;
+    Object.defineProperty(window, "AudioContext", { value: AnalyserAudioContext, configurable: true, writable: true });
+    try {
+      const speakRemote = vi.fn(() => Promise.resolve(new Uint8Array([1, 2, 3, 4]).buffer));
+      const neural = new VoiceEngine({ synth: null, speakRemote, storage: null, now: () => NOW });
+      neural.setServerConfig({ enabled: true, voices: ["Harper"], format: "mp3" });
+      neural.setEnabled(true);
+      await vi.waitFor(() => expect(finishBuffer).not.toBeNull());
+      const fftLevels = neural.getAudioLevels(8);
+      expect(fftLevels).toHaveLength(8);
+      expect(fftLevels.every((v) => v >= 0.5 && v <= 1)).toBe(true);
+      const done = finishBuffer as (() => void) | null;
+      done?.();
+      await vi.waitFor(() => expect(neural.getSnapshot().speaking).toBeNull());
+    } finally {
+      Object.defineProperty(window, "AudioContext", { value: previousAudioContext, configurable: true, writable: true });
+    }
+  });
+
   it("follows the OS voice list and releases it on detach", () => {
     const { engine, speech } = setup({ voices: [] });
     const updates: number[] = [];

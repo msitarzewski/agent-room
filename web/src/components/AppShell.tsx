@@ -11,8 +11,18 @@ import {
   type VoiceScope,
 } from "../voice/voiceEngine";
 import { RelativeTime, StatusPill } from "./Common";
+import { VoiceWaveform } from "./VoiceWaveform";
 
-const navigation = [
+const portfolioNavigation = [
+  { to: "/portfolio", match: "/portfolio", label: "Portfolio", glyph: "◈" },
+  { to: "/activity", match: "/activity", label: "Activity", glyph: "∿" },
+  { to: "/chat?scope=all", match: "/chat", label: "Chat (All)", glyph: "◌" },
+  { to: "/health?scope=portfolio", match: "/health", label: "Health", glyph: "＋" },
+];
+
+const compactPortfolioLinks = portfolioNavigation.slice(0, 2);
+
+const projectNavigation = [
   { to: "/workspace", label: "Observatory", glyph: "✧" },
   { to: "/", label: "Attention", glyph: "⌁", end: true },
   { to: "/workers", label: "Workers & runs", glyph: "◉" },
@@ -84,11 +94,14 @@ function AmbientVoiceControls() {
         title={voice.enabled ? "Ambient voice is on. Select to mute." : "Speak new chat and decisions aloud"}
         onClick={() => voice.setEnabled(!voice.enabled)}
       >
-        <span className={speaking ? "voice-toggle__bars is-speaking" : "voice-toggle__bars"} aria-hidden="true"><i /><i /><i /></span>
+        <VoiceWaveform bars={5} compact className="voice-toggle__wave" />
         Listen
       </button>
       {voice.enabled || speaking ? (
-        <span className="voice-now" title={speaking?.text}>{speaking ? speaking.speaker : "Listening"}</span>
+        <span className="voice-now" title={speaking?.text}>
+          {speaking ? speaking.speaker : "Listening"}
+          {voice.queued > 0 ? <span className="voice-queue-badge" title={`${voice.queued} queued`}>+{voice.queued}</span> : null}
+        </span>
       ) : null}
       {voice.audioLocked ? (
         <button className="button button--compact button--primary" type="button" onClick={voice.unlockAudio}>
@@ -189,15 +202,20 @@ function AmbientVoiceControls() {
 }
 const RECENT_PROJECT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-export function AppShell({ children, pathname, navigate }: {
+export function AppShell({ children, pathname, search = "", navigate }: {
   children: ReactNode;
   pathname: string;
+  search?: string;
   navigate: (to: string) => void;
 }) {
   const { session, projects, projectId, setProjectId, logout } = useAuth();
   const stream = useStream();
   const [mountedAt] = useState(() => Date.now());
-  const isPortfolio = pathname === "/portfolio";
+  const params = new URLSearchParams(search);
+  const isPortfolio = pathname === "/portfolio"
+    || pathname === "/activity"
+    || (pathname === "/chat" && params.get("scope") === "all")
+    || (pathname === "/health" && params.get("scope") === "portfolio");
   const activeProject = projects.find((project) => project.id === projectId) ?? null;
   const recentCutoff = mountedAt - RECENT_PROJECT_WINDOW_MS;
   const recentProjects = projects
@@ -222,8 +240,8 @@ export function AppShell({ children, pathname, navigate }: {
       <aside className="sidebar" aria-label="Primary">
         <a
           href="/portfolio"
-          className={isPortfolio ? "brand brand--active" : "brand"}
-          aria-current={isPortfolio ? "page" : undefined}
+          className={pathname === "/portfolio" ? "brand brand--active" : "brand"}
+          aria-current={pathname === "/portfolio" ? "page" : undefined}
           onClick={handleNavClick("/portfolio")}
         >
           <span className="brand-mark" aria-hidden="true">AR</span>
@@ -267,20 +285,82 @@ export function AppShell({ children, pathname, navigate }: {
           </select>
         </label>
         <nav aria-label="Primary navigation">
-          <ul className="nav-list">
-            {navigation.map((item) => (
-              <li key={item.to}>
-                <a
-                  href={item.to}
-                  className={pathname === item.to || (!item.end && pathname.startsWith(`${item.to}/`)) ? "active" : undefined}
-                  aria-current={pathname === item.to ? "page" : undefined}
-                  onClick={handleNavClick(item.to)}
-                >
-                  <span aria-hidden="true">{item.glyph}</span>{item.label}
-                </a>
-              </li>
-            ))}
-          </ul>
+          {isPortfolio ? (
+            <>
+              <p className="nav-section-label">Portfolio</p>
+              <ul className="nav-list">
+                {portfolioNavigation.map((item) => {
+                  const active = pathname === item.match;
+                  return (
+                    <li key={item.to}>
+                      <a
+                        href={item.to}
+                        className={active ? "active" : undefined}
+                        aria-current={active ? "page" : undefined}
+                        onClick={handleNavClick(item.to)}
+                      >
+                        <span aria-hidden="true">{item.glyph}</span>{item.label}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+              {recentProjects.length > 0 ? (
+                <div className="nav-recent">
+                  <p className="nav-section-label">Active recently</p>
+                  <ul className="nav-recent-list">
+                    {recentProjects.slice(0, 5).map((project) => (
+                      <li key={project.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProjectId(project.id);
+                            navigate(`/workspace?project=${encodeURIComponent(project.id)}`);
+                          }}
+                        >
+                          <span className="nav-recent-dot" aria-hidden="true" />
+                          <span>{project.name}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              <p className="nav-scope-hint">
+                Select a project above for Tasks, Workers, Timeline, Evidence, Budgets, and Sessions.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="nav-section-label">Portfolio</p>
+              <ul className="nav-list nav-list--compact">
+                {compactPortfolioLinks.map((item) => (
+                  <li key={item.to}>
+                    <a href={item.to} onClick={handleNavClick(item.to)}>
+                      <span aria-hidden="true">{item.glyph}</span>{item.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+              <p className="nav-section-label nav-section-label--spaced">
+                {activeProject ? activeProject.name : "Project"}
+              </p>
+              <ul className="nav-list">
+                {projectNavigation.map((item) => (
+                  <li key={item.to}>
+                    <a
+                      href={item.to}
+                      className={pathname === item.to || (!item.end && pathname.startsWith(`${item.to}/`)) ? "active" : undefined}
+                      aria-current={pathname === item.to ? "page" : undefined}
+                      onClick={handleNavClick(item.to)}
+                    >
+                      <span aria-hidden="true">{item.glyph}</span>{item.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </nav>
         <div className="sidebar-footer">
           <div className="identity">

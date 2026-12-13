@@ -1052,6 +1052,15 @@ describe("Agent Room application", () => {
     expect(await screen.findByRole("heading", { name: "Portfolio dashboard" })).toBeInTheDocument();
     expect(window.location.pathname).toBe("/portfolio");
 
+    const nav = within(screen.getByRole("navigation", { name: "Primary navigation" }));
+    expect(nav.getByRole("link", { name: /Portfolio/ })).toHaveAttribute("aria-current", "page");
+    expect(nav.getByRole("link", { name: /Activity/ })).toBeInTheDocument();
+    expect(nav.getByRole("link", { name: /Chat \(All\)/ })).toBeInTheDocument();
+    expect(nav.queryByRole("link", { name: /Tasks & review/ })).not.toBeInTheDocument();
+
+    // Selecting a project restores the full project sidebar navigation.
+    await user.selectOptions(screen.getByLabelText("Project"), "project_beta");
+    expect(await screen.findByRole("heading", { level: 1, name: "Beta" })).toBeInTheDocument();
     await user.click(within(screen.getByRole("navigation", { name: "Primary navigation" })).getByRole("link", { name: /Tasks & review/ }));
     expect(await screen.findByRole("heading", { name: "Tasks & review" })).toBeInTheDocument();
     expect(screen.getByLabelText("Project")).toHaveValue("project_beta");
@@ -1298,6 +1307,55 @@ describe("Agent Room application", () => {
       expect(polls()).toHaveLength(3);
     } finally {
       vi.useRealTimers();
+      cleanup();
+      speech.restore();
+    }
+  });
+
+  it("renders the live Activity dashboard with voice stage, rhythm chart, fleet filters, and portfolio chat nav", async () => {
+    const speech = installSpeech();
+    try {
+      const user = userEvent.setup();
+      const projectList: Project[] = [
+        { id: "project_alpha", name: "Agent Room", version: 1, updated_at: semanticEvent.occurred_at, last_activity_at: new Date().toISOString(), capabilities: ["*"] },
+        { id: "project_beta", name: "Beta Lab", version: 1, updated_at: semanticEvent.occurred_at, capabilities: ["*"] },
+      ];
+      const nowIso = new Date().toISOString();
+      const feed: PortfolioActivityItem[] = [
+        {
+          id: "act_1", cursor: 91, project_id: "project_alpha", project_name: "Agent Room",
+          type: "chat_message.created", subject_type: "chat_message", subject_id: "m1",
+          actor_id: "agent_claude", occurred_at: nowIso, summary: "Build is green across all suites.",
+        },
+        {
+          id: "act_2", cursor: 90, project_id: "project_beta", project_name: "Beta Lab",
+          type: "evidence.created", kind: "test_result", subject_type: "evidence", subject_id: "e1",
+          actor_id: "agent_codex", occurred_at: nowIso, summary: "202 tests verified cleanly.",
+        },
+      ];
+      const { container } = await renderPath("/activity", { projects: projectList, portfolioActivity: feed });
+      expect(await screen.findByRole("heading", { name: "Activity dashboard" })).toBeInTheDocument();
+      expect(screen.getByLabelText("Project")).toHaveValue("__portfolio__");
+      expect(screen.getByRole("region", { name: "Live voice stage" })).toBeInTheDocument();
+      expect(screen.getByRole("region", { name: "Activity rhythm" })).toBeInTheDocument();
+      expect(await screen.findByText("Build is green across all suites.")).toBeInTheDocument();
+      expect(screen.getByText("202 tests verified cleanly.")).toBeInTheDocument();
+
+      // Clicking a speaker bar filters the live feed to that agent.
+      const fleet = within(screen.getByRole("region", { name: "Fleet activity breakdown" }));
+      await user.click(fleet.getByRole("button", { name: /Claude/ }));
+      expect(screen.getByText("Build is green across all suites.")).toBeInTheDocument();
+      expect(screen.queryByText("202 tests verified cleanly.")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Reset filters" }));
+      expect(screen.getByText("202 tests verified cleanly.")).toBeInTheDocument();
+
+      // Clicking Chat (All) in Portfolio nav keeps All projects selected and scopes Chat to all projects.
+      await user.click(within(screen.getByRole("navigation", { name: "Primary navigation" })).getByRole("link", { name: /Chat \(All\)/ }));
+      expect(await screen.findByRole("heading", { name: "Chat" })).toBeInTheDocument();
+      expect(screen.getByLabelText("Project")).toHaveValue("__portfolio__");
+      expect(screen.getByRole("button", { name: "All projects", pressed: true })).toBeInTheDocument();
+      expect((await axe(container)).violations).toEqual([]);
+    } finally {
       cleanup();
       speech.restore();
     }

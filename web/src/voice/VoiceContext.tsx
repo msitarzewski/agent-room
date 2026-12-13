@@ -24,6 +24,7 @@ interface VoiceContextValue extends VoiceSnapshot {
   speakNow: (item: PortfolioActivityItem) => boolean;
   testVoice: (actorId: string) => boolean;
   unlockAudio: () => void;
+  getAudioLevels: (bars: number) => number[];
   skip: () => void;
   stop: () => void;
 }
@@ -113,6 +114,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     speakNow: (item) => engine.speakNow(item, { activeProjectId: projectId }),
     testVoice: engine.testVoice,
     unlockAudio: engine.unlockAudio,
+    getAudioLevels: engine.getAudioLevels,
     skip: engine.skip,
     stop: engine.stop,
   }), [snapshot, engine, projectId]);

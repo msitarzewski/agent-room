@@ -1,6 +1,7 @@
 import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { useAuth } from "./auth/AuthContext";
 import { AppShell } from "./components/AppShell";
+import { ActivityPage } from "./pages/ActivityPage";
 import { AttentionPage } from "./pages/AttentionPage";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
 import { BudgetsPage } from "./pages/BudgetsPage";
@@ -48,6 +49,7 @@ function renderRoute(pathname: string, navigate: (to: string, replace?: boolean)
   switch (pathname) {
     case "/": return <AttentionPage />;
     case "/portfolio": return <WorkspacePage mode="portfolio" navigate={navigate} />;
+    case "/activity": return <ActivityPage navigate={navigate} />;
     case "/workspace": return <WorkspacePage mode="project" navigate={navigate} />;
     case "/workers": return <WorkersPage />;
     case "/tasks": return <TasksPage />;
@@ -62,18 +64,18 @@ function renderRoute(pathname: string, navigate: (to: string, replace?: boolean)
   }
 }
 
-function usePathname() {
-  const [pathname, setPathname] = useState(window.location.pathname);
+function useLocation() {
+  const [loc, setLoc] = useState(() => ({ pathname: window.location.pathname, search: window.location.search }));
   useEffect(() => {
-    const update = () => setPathname(window.location.pathname);
+    const update = () => setLoc({ pathname: window.location.pathname, search: window.location.search });
     window.addEventListener("popstate", update);
     return () => window.removeEventListener("popstate", update);
   }, []);
   const navigate = (to: string, replace = false) => {
     window.history[replace ? "replaceState" : "pushState"]({}, "", to);
-    setPathname(window.location.pathname);
+    setLoc({ pathname: window.location.pathname, search: window.location.search });
   };
-  return { pathname, navigate };
+  return { pathname: loc.pathname, search: loc.search, navigate };
 }
 
 function Redirect({ to, navigate }: { to: string; navigate: (to: string, replace?: boolean) => void }) {
@@ -81,8 +83,9 @@ function Redirect({ to, navigate }: { to: string; navigate: (to: string, replace
   return null;
 }
 
-function ProtectedRoutes({ pathname, navigate }: {
+function ProtectedRoutes({ pathname, search, navigate }: {
   pathname: string;
+  search: string;
   navigate: (to: string, replace?: boolean) => void;
 }) {
   const { session, loading, error, refresh } = useAuth();
@@ -98,7 +101,7 @@ function ProtectedRoutes({ pathname, navigate }: {
   return (
     <StreamProvider>
       <VoiceProvider>
-        <AppShell pathname={pathname} navigate={navigate}>
+        <AppShell pathname={pathname} search={search} navigate={navigate}>
           {renderRoute(pathname, navigate)}
         </AppShell>
       </VoiceProvider>
@@ -107,10 +110,10 @@ function ProtectedRoutes({ pathname, navigate }: {
 }
 
 export function App() {
-  const { pathname, navigate } = usePathname();
+  const { pathname, search, navigate } = useLocation();
   return (
     <ErrorBoundary>
-      {pathname === "/login" ? <LoginPage navigate={navigate} /> : <ProtectedRoutes pathname={pathname} navigate={navigate} />}
+      {pathname === "/login" ? <LoginPage navigate={navigate} /> : <ProtectedRoutes pathname={pathname} search={search} navigate={navigate} />}
     </ErrorBoundary>
   );
 }
