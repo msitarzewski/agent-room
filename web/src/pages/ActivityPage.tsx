@@ -4,7 +4,7 @@ import type { PortfolioActivityItem, PortfolioActivityWindow, ProjectOverview } 
 import { useAuth } from "../auth/AuthContext";
 import { Freshness, PageHeader, RelativeTime, StatePanel, StatusPill } from "../components/Common";
 import { VoiceWaveform } from "../components/VoiceWaveform";
-import { STREAM_EVENT } from "../stream/StreamContext";
+import { STREAM_EVENT, useStream } from "../stream/StreamContext";
 import { useVoice } from "../voice/VoiceContext";
 import {
   activityKindLabel,
@@ -85,7 +85,11 @@ function hueStyle(actorId: string): CSSProperties {
 
 export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
   const { projects, setProjectId } = useAuth();
+  const stream = useStream();
   const voice = useVoice();
+  const [fullScreen, setFullScreen] = useState(
+    () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("stage") === "1",
+  );
   const [windowKey, setWindowKey] = useState<PortfolioActivityWindow>("24h");
   const [category, setCategory] = useState<ActivityCategory>("all");
   const [actorFilter, setActorFilter] = useState<string | null>(null);
@@ -98,6 +102,60 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const controllerRef = useRef<AbortController | null>(null);
   const windowRef = useRef<PortfolioActivityWindow>(windowKey);
+  const wasNativeFullscreenRef = useRef(false);
+
+  const syncStageQuery = useCallback((active: boolean) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (active) url.searchParams.set("stage", "1");
+    else url.searchParams.delete("stage");
+    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  }, []);
+
+  const exitFullScreen = useCallback(() => {
+    setFullScreen(false);
+    syncStageQuery(false);
+    wasNativeFullscreenRef.current = false;
+    if (typeof document !== "undefined" && document.fullscreenElement && typeof document.exitFullscreen === "function") {
+      void document.exitFullscreen().catch(() => {});
+    }
+  }, [syncStageQuery]);
+
+  const enterFullScreen = useCallback(() => {
+    setFullScreen(true);
+    syncStageQuery(true);
+    if (typeof document !== "undefined" && !document.fullscreenElement && typeof document.documentElement.requestFullscreen === "function") {
+      void document.documentElement.requestFullscreen()
+        .then(() => { wasNativeFullscreenRef.current = true; })
+        .catch(() => { wasNativeFullscreenRef.current = false; });
+    }
+  }, [syncStageQuery]);
+
+  useEffect(() => {
+    if (!fullScreen || typeof document === "undefined") return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        exitFullScreen();
+      }
+    };
+    const onFullscreenChange = () => {
+      if (wasNativeFullscreenRef.current && !document.fullscreenElement) {
+        wasNativeFullscreenRef.current = false;
+        setFullScreen(false);
+        syncStageQuery(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+    };
+  }, [fullScreen, exitFullScreen, syncStageQuery]);
 
   const loadActivity = useCallback((nextWindow: PortfolioActivityWindow, showSpinner: boolean) => {
     controllerRef.current?.abort();
@@ -223,6 +281,7 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
   );
 
   const openProject = (id: string) => {
+    if (fullScreen) exitFullScreen();
     setProjectId(id);
     navigate(`/workspace?project=${encodeURIComponent(id)}`);
   };
@@ -236,6 +295,333 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
   const chartHeight = 148;
   const barStep = chartWidth / Math.max(1, buckets.length);
   const barW = Math.max(6, Math.min(22, barStep * 0.68));
+
+  const renderRhythmSvg = (heightPx = chartHeight) => (
+    <svg
+      className="activity-rhythm__svg"
+      viewBox={`0 0 ${chartWidth} ${heightPx + 22}`}
+      role="img"
+      aria-label={`Stacked activity bar chart across ${windowKey} showing ${items.length} total events`}
+    >
+      {[0.25, 0.5, 0.75, 1].map((ratio) => (
+        <line
+          key={ratio}
+          className="activity-rhythm__grid"
+          x1={0}
+          x2={chartWidth}
+          y1={Math.round(heightPx * (1 - ratio))}
+          y2={Math.round(heightPx * (1 - ratio))}
+        />
+      ))}
+      {buckets.map((bucket, index) => {
+        const x = index * barStep + (barStep - barW) / 2;
+        const scale = bucket.total > 0 ? (bucket.total / maxBucket) * (heightPx - 10) : 0;
+        const segs: Array<{ cls: string; count: number }> = [
+          { cls: "bar--chat", count: bucket.chat },
+          { cls: "bar--evidence", count: bucket.evidence },
+          { cls: "bar--tasks", count: bucket.tasks },
+          { cls: "bar--escalations", count: bucket.escalations },
+        ];
+        let cursorY = heightPx;
+        const showTick = buckets.length <= 8 || index === 0 || index === buckets.length - 1 || index % 4 === 0;
+        return (
+          <g key={bucket.key}>
+            <title>
+              {`${bucket.label}: ${bucket.total} total (${bucket.chat} chat, ${bucket.evidence} evidence, ${bucket.tasks} tasks, ${bucket.escalations} escalations)`}
+            </title>
+            {bucket.total === 0 ? (
+              <rect className="bar--empty" x={x} y={heightPx - 2} width={barW} height={2} rx={1} />
+            ) : (
+              segs.map((seg) => {
+                if (seg.count === 0) return null;
+                const h = Math.max(2, (seg.count / bucket.total) * scale);
+                cursorY -= h;
+                return (
+                  <rect
+                    key={seg.cls}
+                    className={seg.cls}
+                    x={x}
+                    y={cursorY}
+                    width={barW}
+                    height={h}
+                    rx={2}
+                  />
+                );
+              })
+            )}
+            {showTick ? (
+              <text className="activity-rhythm__tick" x={x + barW / 2} y={heightPx + 16} textAnchor="middle">
+                {bucket.label}
+              </text>
+            ) : null}
+          </g>
+        );
+      })}
+    </svg>
+  );
+
+  if (fullScreen) {
+    return (
+      <div
+        className={speaking ? "activity-stage-overlay activity-stage-overlay--speaking" : "activity-stage-overlay"}
+        style={speaking ? hueStyle(speaking.actorId) : undefined}
+        role="region"
+        aria-label="Full-screen real-time activity stage"
+      >
+        <header className="stage-topbar">
+          <div className="stage-topbar__status">
+            <span className={`presence-dot presence-dot--${stream.status}`} aria-hidden="true" />
+            <span className="eyebrow">Agent Room · Live</span>
+            <StatusPill value={stream.status} />
+            <span className="stage-topbar__counts">
+              {items.length} events · {agentStats.length} active agents · {projectStats.length} projects
+            </span>
+          </div>
+          <div className="stage-topbar__actions">
+            <div className="segmented" role="group" aria-label="Stage time window">
+              {WINDOWS.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={windowKey === option}
+                  onClick={() => setWindowKey(option)}
+                >
+                  {option}
+                </button>
+              ))}
+            </div>
+            {voice.supported ? (
+              <>
+                <button
+                  className={voice.enabled ? "button button--compact button--secondary" : "button button--compact button--primary"}
+                  type="button"
+                  onClick={() => voice.setEnabled(!voice.enabled)}
+                >
+                  {voice.enabled ? "Mute" : "Listen"}
+                </button>
+                {voice.audioLocked ? (
+                  <button className="button button--compact button--primary" type="button" onClick={voice.unlockAudio}>
+                    Unmute audio
+                  </button>
+                ) : null}
+                {speaking ? (
+                  <button className="button button--compact button--secondary" type="button" onClick={voice.skip}>
+                    Skip
+                  </button>
+                ) : null}
+                {speaking || voice.queued > 0 ? (
+                  <button className="button button--compact button--secondary" type="button" onClick={voice.stop}>
+                    Clear queue
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+            <button
+              className="button button--compact button--secondary"
+              type="button"
+              onClick={exitFullScreen}
+            >
+              Exit full screen
+            </button>
+          </div>
+        </header>
+
+        <section className="stage-hero" aria-label="Full-screen live voice stage">
+          <div className="stage-hero__head">
+            <div className="stage-hero__speaker">
+              <strong>{speaking ? speaking.speaker : voice.enabled ? "Listening across fleet" : "Voice muted"}</strong>
+              {voice.supported && voice.enabled ? (
+                <span className="stage-hero__meta">
+                  {voice.activeEngine === "neural" ? "Neural TTS" : "Browser voice"}
+                  {voice.queued > 0 ? ` · ${voice.queued} queued` : ""}
+                </span>
+              ) : null}
+            </div>
+            {voice.lastError ? <p className="voice-menu__error" role="status">{voice.lastError}</p> : null}
+          </div>
+          <div className="stage-hero__wave">
+            <VoiceWaveform bars={48} variant="hero" />
+          </div>
+          <p className="stage-hero__line">
+            {speaking
+              ? speaking.text
+              : voice.enabled
+                ? "Standing by — live chat messages, reviews, and escalations play here automatically."
+                : "Enable Listen to activate the live voice waveform."}
+          </p>
+          {voice.queuePreview.length > 0 ? (
+            <div className="stage-hero__queue" aria-label="Up next voice queue">
+              <span className="stage-hero__queue-label">Up next ({voice.queued}/{VOICE_QUEUE_LIMIT})</span>
+              <ol className="stage-queue-strip">
+                {voice.queuePreview.map((entry) => (
+                  <li key={entry.key} style={hueStyle(entry.actorId)}>
+                    <strong>{entry.speaker}</strong>
+                    <span>{entry.text}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ) : null}
+        </section>
+
+        <div className="stage-body">
+          <section className="stage-feed" aria-label="Real-time stream">
+            <div className="stage-section-head">
+              <h2>Live stream ({filteredItems.length})</h2>
+              <div className="activity-feed-controls">
+                <div className="segmented" role="group" aria-label="Filter stage category">
+                  {CATEGORIES.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={category === option.value}
+                      onClick={() => setCategory(option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+                {hasFilters ? (
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={() => {
+                      setCategory("all");
+                      setActorFilter(null);
+                      setProjectFilter(null);
+                    }}
+                  >
+                    Reset
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="stage-feed__scroll">
+              {filteredItems.length === 0 ? (
+                <p className="muted">Waiting for live updates in the last {windowKey}.</p>
+              ) : (
+                <ul className="activity-feed-list">
+                  {filteredItems.slice(0, 40).map((item) => {
+                    const narration = narrateActivity(item);
+                    const projectName = item.project_name || item.project_id;
+                    return (
+                      <li
+                        key={`${item.project_id}:${item.cursor}:${item.id}`}
+                        className="activity-feed-item stage-feed-item"
+                        style={hueStyle(item.actor_id)}
+                      >
+                        <div className="activity-feed-item__meta">
+                          <button
+                            type="button"
+                            className="activity-project-pill"
+                            onClick={() => openProject(item.project_id)}
+                          >
+                            {projectName}
+                          </button>
+                          <span className="activity-feed-item__kind">{activityKindLabel(item)}</span>
+                          <span className="activity-feed-item__actor">{narration.speaker}</span>
+                          <RelativeTime value={item.occurred_at} />
+                          {voice.supported ? (
+                            <button
+                              type="button"
+                              className="text-button activity-feed-item__speak"
+                              onClick={() => voice.speakNow(item)}
+                            >
+                              Speak
+                            </button>
+                          ) : null}
+                        </div>
+                        <p className="activity-feed-item__body">{item.summary || item.title || narration.predicate}</p>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </section>
+
+          <section className="stage-rail" aria-label="Live velocity and fleet">
+            <div className="stage-rail__card">
+              <div className="stage-section-head">
+                <h2>Velocity ({windowKey})</h2>
+                <span className="muted">Peak {maxBucket}</span>
+              </div>
+              {renderRhythmSvg(110)}
+              <div className="activity-legend">
+                <span><i className="legend-dot legend-dot--chat" />Chat ({categoryTotals.chat})</span>
+                <span><i className="legend-dot legend-dot--evidence" />Evidence ({categoryTotals.evidence})</span>
+                <span><i className="legend-dot legend-dot--tasks" />Tasks ({categoryTotals.tasks})</span>
+                <span><i className="legend-dot legend-dot--escalations" />Escalations ({categoryTotals.escalations})</span>
+              </div>
+            </div>
+
+            <div className="stage-rail__card">
+              <div className="stage-section-head">
+                <h2>Active fleet</h2>
+                {actorFilter ? (
+                  <button className="text-button" type="button" onClick={() => setActorFilter(null)}>All</button>
+                ) : null}
+              </div>
+              {agentStats.length === 0 ? (
+                <p className="muted">No active agents in {windowKey}.</p>
+              ) : (
+                <div className="stage-fleet-pills">
+                  {agentStats.slice(0, 8).map((agent) => {
+                    const active = actorFilter === agent.actorId;
+                    return (
+                      <button
+                        key={agent.actorId}
+                        type="button"
+                        className={active ? "stage-fleet-pill is-selected" : "stage-fleet-pill"}
+                        style={hueStyle(agent.actorId)}
+                        aria-pressed={active}
+                        onClick={() => setActorFilter(active ? null : agent.actorId)}
+                      >
+                        <span className="stage-fleet-pill__dot" aria-hidden="true" />
+                        <strong>{speakerName(agent.actorId)}</strong>
+                        <span>{agent.count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="stage-rail__card">
+              <div className="stage-section-head">
+                <h2>Hotspots</h2>
+                {projectFilter ? (
+                  <button className="text-button" type="button" onClick={() => setProjectFilter(null)}>All</button>
+                ) : null}
+              </div>
+              {projectStats.length === 0 ? (
+                <p className="muted">No project traffic in {windowKey}.</p>
+              ) : (
+                <ul className="stage-hotspot-list">
+                  {projectStats.slice(0, 5).map((project) => {
+                    const active = projectFilter === project.projectId;
+                    return (
+                      <li key={project.projectId}>
+                        <button
+                          type="button"
+                          className={active ? "stage-hotspot-btn is-selected" : "stage-hotspot-btn"}
+                          aria-pressed={active}
+                          onClick={() => setProjectFilter(active ? null : project.projectId)}
+                        >
+                          <span>{project.name}</span>
+                          <strong>{project.count}</strong>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="page activity-page">
@@ -257,6 +643,14 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
                 </button>
               ))}
             </div>
+            <button
+              className="button button--primary"
+              type="button"
+              aria-pressed={fullScreen}
+              onClick={enterFullScreen}
+            >
+              Full screen
+            </button>
             <button
               className="button button--secondary"
               type="button"
@@ -326,7 +720,7 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
             {voice.lastError ? <p className="voice-menu__error" role="status">{voice.lastError}</p> : null}
           </div>
 
-          <aside className="voice-stage__queue" aria-label="Voice queue">
+          <div className="voice-stage__queue" aria-label="Voice queue">
             <div className="voice-stage__queue-head">
               <span>Up next</span>
               <strong>{voice.queued} / {VOICE_QUEUE_LIMIT}</strong>
@@ -345,7 +739,7 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
                 Queue is clear. Incoming updates wait here sequentially while an agent is speaking.
               </p>
             )}
-          </aside>
+          </div>
         </section>
       ) : null}
 
@@ -382,67 +776,7 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
             <span className="muted">Peak {maxBucket} / {windowKey === "24h" ? "hr" : windowKey === "7d" ? "day" : "2d"}</span>
           </div>
           <div className="activity-rhythm">
-            <svg
-              className="activity-rhythm__svg"
-              viewBox={`0 0 ${chartWidth} ${chartHeight + 22}`}
-              role="img"
-              aria-label={`Stacked activity bar chart across ${windowKey} showing ${items.length} total events`}
-            >
-              {[0.25, 0.5, 0.75, 1].map((ratio) => (
-                <line
-                  key={ratio}
-                  className="activity-rhythm__grid"
-                  x1={0}
-                  x2={chartWidth}
-                  y1={Math.round(chartHeight * (1 - ratio))}
-                  y2={Math.round(chartHeight * (1 - ratio))}
-                />
-              ))}
-              {buckets.map((bucket, index) => {
-                const x = index * barStep + (barStep - barW) / 2;
-                const scale = bucket.total > 0 ? (bucket.total / maxBucket) * (chartHeight - 10) : 0;
-                const segs: Array<{ cls: string; count: number }> = [
-                  { cls: "bar--chat", count: bucket.chat },
-                  { cls: "bar--evidence", count: bucket.evidence },
-                  { cls: "bar--tasks", count: bucket.tasks },
-                  { cls: "bar--escalations", count: bucket.escalations },
-                ];
-                let cursorY = chartHeight;
-                const showTick = buckets.length <= 8 || index === 0 || index === buckets.length - 1 || index % 4 === 0;
-                return (
-                  <g key={bucket.key}>
-                    <title>
-                      {`${bucket.label}: ${bucket.total} total (${bucket.chat} chat, ${bucket.evidence} evidence, ${bucket.tasks} tasks, ${bucket.escalations} escalations)`}
-                    </title>
-                    {bucket.total === 0 ? (
-                      <rect className="bar--empty" x={x} y={chartHeight - 2} width={barW} height={2} rx={1} />
-                    ) : (
-                      segs.map((seg) => {
-                        if (seg.count === 0) return null;
-                        const h = Math.max(2, (seg.count / bucket.total) * scale);
-                        cursorY -= h;
-                        return (
-                          <rect
-                            key={seg.cls}
-                            className={seg.cls}
-                            x={x}
-                            y={cursorY}
-                            width={barW}
-                            height={h}
-                            rx={2}
-                          />
-                        );
-                      })
-                    )}
-                    {showTick ? (
-                      <text className="activity-rhythm__tick" x={x + barW / 2} y={chartHeight + 16} textAnchor="middle">
-                        {bucket.label}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
-            </svg>
+            {renderRhythmSvg()}
             <div className="activity-legend">
               <span><i className="legend-dot legend-dot--chat" />Chat ({categoryTotals.chat})</span>
               <span><i className="legend-dot legend-dot--evidence" />Evidence ({categoryTotals.evidence})</span>
