@@ -1338,26 +1338,24 @@ describe("Agent Room application", () => {
       expect(screen.getByLabelText("Project")).toHaveValue("__portfolio__");
       expect(screen.getByRole("region", { name: "Live voice stage" })).toBeInTheDocument();
       expect(screen.getByRole("region", { name: "Activity rhythm" })).toBeInTheDocument();
-      expect(await screen.findByText("Build is green across all suites.")).toBeInTheDocument();
-      expect(screen.getByText("202 tests verified cleanly.")).toBeInTheDocument();
-
-      // Clicking a speaker bar filters the live feed to that agent.
-      const fleet = within(screen.getByRole("region", { name: "Fleet activity breakdown" }));
-      await user.click(fleet.getByRole("button", { name: /Claude/ }));
-      expect(screen.getByText("Build is green across all suites.")).toBeInTheDocument();
+      expect(screen.getByRole("region", { name: "Fleet activity breakdown" })).toBeInTheDocument();
+      expect(screen.getByRole("region", { name: "Most active projects" })).toBeInTheDocument();
+      expect(screen.getByRole("region", { name: "Portfolio distribution" })).toBeInTheDocument();
+      // Keeps agent chatter prose off the telemetry screen.
+      expect(screen.queryByText("Build is green across all suites.")).not.toBeInTheDocument();
       expect(screen.queryByText("202 tests verified cleanly.")).not.toBeInTheDocument();
-      await user.click(screen.getByRole("button", { name: "Reset filters" }));
-      expect(screen.getByText("202 tests verified cleanly.")).toBeInTheDocument();
 
-      // Entering Stage view fills the browser window (without OS fullscreen takeover) and updates ?stage=1; Escape and Exit close it cleanly.
+      // Entering Stage view fills the browser window (without OS fullscreen takeover) and focuses strictly on stats + waveform.
       const requestFullscreen = vi.fn(() => Promise.resolve());
       Object.defineProperty(document.documentElement, "requestFullscreen", { value: requestFullscreen, configurable: true, writable: true });
       await user.click(screen.getByRole("button", { name: "Stage view" }));
       const stage = await screen.findByRole("region", { name: "Full-window real-time activity stage" });
       expect(requestFullscreen).not.toHaveBeenCalled();
       expect(window.location.search).toContain("stage=1");
-      expect(within(stage).getByRole("region", { name: "Full-screen live voice stage" })).toBeInTheDocument();
-      expect(within(stage).getByRole("region", { name: "Real-time stream" })).toBeInTheDocument();
+      expect(within(stage).getByRole("region", { name: "Full-window live voice stage" })).toBeInTheDocument();
+      expect(within(stage).getByRole("region", { name: "Activity rhythm" })).toBeInTheDocument();
+      expect(within(stage).getByRole("region", { name: "Fleet activity breakdown" })).toBeInTheDocument();
+      expect(within(stage).queryByText("Build is green across all suites.")).not.toBeInTheDocument();
       expect((await axe(container)).violations).toEqual([]);
       await user.keyboard("{Escape}");
       expect(screen.queryByRole("region", { name: "Full-window real-time activity stage" })).not.toBeInTheDocument();
