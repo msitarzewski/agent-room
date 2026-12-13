@@ -448,6 +448,7 @@ export interface VoiceSnapshot {
   serverConfig: VoiceConfig;
   speaking: VoiceUtterance | null;
   queued: number;
+  queuePreview: readonly VoiceUtterance[];
   voices: VoiceLike[];
   overrides: Record<string, string>;
   serverOverrides: Record<string, string>;
@@ -556,6 +557,9 @@ export class VoiceEngine {
   private queue: VoiceUtterance[] = [];
   private current: ActivePlayback | null = null;
   private audioContext: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private freqBins: Uint8Array<ArrayBuffer> | null = null;
+  private audioPlaying = false;
   private voices: SpeechSynthesisVoice[] = [];
   private serverConfig: VoiceConfig = DISABLED_SERVER_CONFIG;
   private desiredEnabled: boolean;
@@ -793,6 +797,50 @@ export class VoiceEngine {
     this.emit();
   };
 
+  /**
+   * Sample normalized [0..1] amplitude bars for the active voice visualizer.
+   * Uses live Web Audio FFT levels when Phonon neural audio is playing, with
+   * a smooth organic fallback wave during browser speech or synthesis fetch.
+   */
+  getAudioLevels = (bars: number): number[] => {
+    const count = Math.max(1, Math.min(64, Math.floor(bars)));
+    const levels = new Array<number>(count);
+    if (this.audioPlaying && this.analyser && this.freqBins) {
+      this.analyser.getByteFrequencyData(this.freqBins);
+      // Human speech energy concentrates in the lower/mid FFT bins.
+      const usable = Math.max(1, Math.min(this.freqBins.length, 24));
+      for (let i = 0; i < count; i += 1) {
+        // Mirror around center for a balanced, organic voice-stage silhouette.
+        const dist = Math.abs((i + 0.5) / count - 0.5) * 2;
+        const binIndex = Math.min(usable - 1, Math.floor(dist * (usable - 1)));
+        const raw = (this.freqBins[binIndex] ?? 0) / 255;
+        const shape = 1 - dist * 0.35;
+        levels[i] = Math.min(1, Math.max(0.08, raw * shape * 1.15 + 0.06));
+      }
+      return levels;
+    }
+    const t = this.now() / 1000;
+    if (this.current) {
+      for (let i = 0; i < count; i += 1) {
+        const pos = (i + 0.5) / count;
+        const envelope = Math.sin(pos * Math.PI);
+        const wave = 0.5 + 0.32 * Math.sin(t * 7.5 + i * 0.65) + 0.18 * Math.cos(t * 11.3 - i * 1.1);
+        levels[i] = Math.min(1, Math.max(0.1, envelope * wave));
+      }
+      return levels;
+    }
+    if (this.enabled) {
+      for (let i = 0; i < count; i += 1) {
+        const pos = (i + 0.5) / count;
+        const envelope = Math.sin(pos * Math.PI);
+        levels[i] = 0.07 + 0.07 * envelope * (0.5 + 0.5 * Math.sin(t * 1.8 + i * 0.35));
+      }
+      return levels;
+    }
+    levels.fill(0.06);
+    return levels;
+  };
+
   private isSupported(): boolean {
     return this.activeEngine() !== "none";
   }
@@ -893,8 +941,21 @@ export class VoiceEngine {
     await new Promise<void>((resolve) => {
       const source = ctx.createBufferSource();
       source.buffer = decoded;
-      source.connect(ctx.destination);
+      if (typeof ctx.createAnalyser === "function") {
+        if (!this.analyser) {
+          this.analyser = ctx.createAnalyser();
+          this.analyser.fftSize = 64;
+          this.analyser.smoothingTimeConstant = 0.72;
+          this.analyser.connect(ctx.destination);
+          this.freqBins = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
+        }
+        source.connect(this.analyser);
+      } else {
+        source.connect(ctx.destination);
+      }
+      this.audioPlaying = true;
       const cleanup = () => {
+        this.audioPlaying = false;
         signal.removeEventListener("abort", onAbort);
         source.onended = null;
         resolve();
@@ -1106,6 +1167,7 @@ export class VoiceEngine {
       serverConfig: this.serverConfig,
       speaking: this.current?.entry ?? null,
       queued: this.queue.length,
+      queuePreview: this.queue.slice(),
       voices: this.voices.map(({ voiceURI, name, lang, localService }) => ({ voiceURI, name, lang, localService })),
       overrides: this.overrides,
       serverOverrides: this.serverOverrides,

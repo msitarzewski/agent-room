@@ -74,13 +74,20 @@ function workTone(item: PortfolioActivityItem): string {
 export function ChatPage() {
   const { projectId, projects, session } = useAuth();
   const voice = useVoice();
+  const queryScope = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("scope") === "all"
+    ? "all"
+    : "project";
   const [view, setView] = useState<RoomView>("work");
-  const [scope, setScope] = useState<RoomScope>("project");
+  const [scope, setScope] = useState<RoomScope>(queryScope);
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const logRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setScope(queryScope);
+  }, [queryScope]);
 
   const load = useCallback(async (id: string, signal: AbortSignal): Promise<RoomEntry[]> => {
     if (scope === "project") {
