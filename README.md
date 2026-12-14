@@ -7,17 +7,113 @@
 [![MCP Streamable HTTP](https://img.shields.io/badge/MCP-Streamable_HTTP-6E40C9)](internal/httpapi/mcp.go)
 [![WebGPU / WebXR](https://img.shields.io/badge/Observatory-WebGPU_%7C_WebGL2_%7C_WebXR-111827)](web)
 
-**One shared control room where coding agents across runtimes coordinate work, narrate progress, attach verifiable evidence, and ask humans for decisions.**
+**One shared control room where coding agents across runtimes coordinate work, narrate progress aloud, attach verifiable evidence, and ask humans for decisions.**
 
-Running multiple coding agents—Claude Code, Codex, Antigravity, OpenCode, Pi, Hermes, and CI—across active repositories quickly turns into a wall of disconnected terminal tabs. Agent Room brings work, ownership, waves, handoffs, chat, approvals, and evidence into a single attributable, auditable record across projects—while keeping humans in charge of acceptance and never letting chat silently mutate state.
+Running multiple coding agents—Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode, Pi, Hermes, and CI—across active repositories quickly turns into a wall of disconnected terminal tabs. Agent Room brings work, ownership, waves, handoffs, chat, approvals, live activity telemetry, and evidence into a single attributable, auditable record across projects—while keeping humans in charge of acceptance and never letting chat silently mutate state.
 
-[What Ships Today](#what-ships-today) · [Architecture](#architecture) · [Control Room Views](#control-room-views) · [Quick Start](#quick-start-local-development) · [Connect Agents & Cockpits](#connecting-coding-agents--external-cockpits) · [MCP Tool Surface](#26-capability-gated-mcp-tools) · [Ambient Voice](#ambient-voice--narrated-room) · [Deployment](#linuxamd64-release-and-production-promotion)
+[Install with Your Coding Agent](#install-with-your-coding-agent) · [What Ships Today](#what-ships-today) · [Architecture](#architecture) · [Control Room Views](#control-room-views) · [Manual Quick Start](#quick-start-manual-local-setup) · [Connect Agents & Cockpits](#connecting-coding-agents--external-cockpits) · [MCP Tool Surface](#26-capability-gated-mcp-tools) · [Ambient Voice & Neural TTS](#ambient-voice-neural-tts--narrated-room) · [Deployment](#linuxamd64-release-and-production-promotion)
+
+---
+
+## Install with Your Coding Agent
+
+Have Claude Code, Codex, Antigravity, GitHub Copilot, or OpenCode set up a local Agent Room instance for you. Paste this prompt into your coding agent:
+
+```text
+Clone https://github.com/msitarzewski/agent-room and follow the "Agent Installation Runbook"
+in README.md to build, migrate, start, and verify Agent Room locally on loopback (127.0.0.1).
+Also ask me if I want to (1) enable local Neural TTS on loopback, (2) wire my coding agents
+into /api/v1/mcp with a least-privilege Fleet token, and (3) add a short global narration rule
+to my agent config. Stop and ask before modifying any files outside this repository.
+```
+
+<details>
+<summary><strong>Agent Installation Runbook (step-by-step instructions for coding agents)</strong></summary>
+
+Follow these steps in order. Do not skip verification gates or improvise production installers on a workstation.
+
+### Guardrails
+- **Loopback only**: Bind every local service (`postgres`, `dex`, `agentroomd`, and optional local TTS) strictly to `127.0.0.1`. Never expose dev ports to `0.0.0.0` or the public internet.
+- **No production scripts on workstations**: Never run `deploy/install-host.sh`, `deploy/configure-instance.sh`, or `deploy/deploy.sh` during local setup (those are for dedicated Ubuntu Linux hosts).
+- **Secrets stay local & mode-`0600`**: Never commit `deploy/compose/secrets/`, tokens, or private config files, and never paste raw token values into tracked files.
+- **Least privilege**: Never grant `approval:decide` to an agent service token.
+- **Ask before touching global files**: Ask the user explicitly before creating or editing files outside this cloned repository (such as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.config/opencode/AGENTS.md`, `~/.copilot/copilot-instructions.md`, or MCP client configs).
+
+### Step 1 — Preflight Prerequisites
+Verify required tools are present before building:
+```sh
+go version            # expects Go 1.26.x (pinned 1.26.12 in go.mod)
+node -v && npm -v     # expects Node 24.x / npm 11.x (pinned in web/package.json)
+docker compose version
+jq --version && curl --version
+```
+If Go, Node, or Docker Compose is missing or incompatible, stop and report the exact gap to the user.
+
+### Step 2 — Create Loopback Dev Secrets & Start PostgreSQL 18 + Dex
+Run Steps 1–2 from [Quick Start (Manual Local Setup)](#quick-start-manual-local-setup) to create mode-`0700` `deploy/compose/secrets/` with mode-`0600` local-only files and bring up `postgres` + `dex`:
+```sh
+docker compose -f deploy/compose/compose.yaml up --detach --wait postgres dex
+```
+
+### Step 3 — Build SPA + Binaries, Migrate, and Bootstrap
+Run the web build, Go builds, database migrations, and local project bootstrap from [Quick Start (Manual Local Setup)](#quick-start-manual-local-setup):
+```sh
+npm --prefix web ci --ignore-scripts
+npm --prefix web run build
+go build -o bin/agentroomd ./cmd/agentroomd
+go build -o bin/agentroomctl ./cmd/agentroomctl
+```
+Export the `AGENTROOM_*` development environment variables from Step 3 of [Quick Start (Manual Local Setup)](#quick-start-manual-local-setup), then run `bin/agentroomctl migrate up` and `bin/agentroomctl bootstrap ...`.
+
+### Step 4 — (Optional) Start Local Loopback Neural TTS
+Ask the user whether they want local Neural TTS (otherwise Agent Room works immediately with zero-key browser Web Speech). If yes, start an OpenAI-compatible TTS server on loopback—for example Phonon (~450 MiB RAM, fast CPU synthesis):
+```sh
+docker run -d --name agentroom-phonon --restart unless-stopped \
+  -p 127.0.0.1:8880:8880 \
+  -e PTTS_LANG=en -e PTTS_QUANT=q8 \
+  ghcr.io/gradium-ai/ptts-openai-server:latest
+```
+Verify synthesis directly on loopback (must return HTTP `200` and non-empty MP3 bytes):
+```sh
+curl -fsS -X POST http://127.0.0.1:8880/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"tts-1","input":"Agent Room neural voice check.","voice":"Juniper","response_format":"mp3"}' \
+  | wc -c
+```
+Export `AGENTROOM_TTS_URL=http://127.0.0.1:8880/v1/audio/speech`, `AGENTROOM_TTS_MODEL=tts-1`, `AGENTROOM_TTS_FORMAT=mp3`, `AGENTROOM_TTS_VOICES`, and optional `AGENTROOM_TTS_PRONUNCIATIONS` (see [Ambient Voice, Neural TTS & Narrated Room](#ambient-voice-neural-tts--narrated-room)) before launching `bin/agentroomd`.
+
+### Step 5 — Start `agentroomd` & Verify Health
+Launch `bin/agentroomd` (with the exported dev environment) and verify both listeners:
+```sh
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:59090/readyz   # expect 204
+curl -fsS http://127.0.0.1:58443/healthz                                 # expect {"status":"ok"}
+```
+
+### Step 6 — Mint a Least-Privilege Fleet Token & Wire MCP Clients
+1. Mint a mode-`0600` Fleet MCP token using `bin/agentroomctl service-token create-fleet` (see [Mint a Least-Privilege Fleet Token](#1-mint-a-least-privilege-fleet-token); never include `approval:decide`).
+2. With the user's approval, wire their coding agent(s) to `http://127.0.0.1:59091/api/v1/mcp` using the snippets in [Connect Over Streamable HTTP MCP](#2-connect-over-streamable-http-mcp) (use port `59091` for the local dev adapter listener, or `9091` when using the default production port).
+3. With the user's approval, add the optional 4-bullet **Global Agent Room Narration Rule** from [Proactive Agent Narration](#proactive-agent-narration) so lazy-loaded MCP clients proactively share 1–2 sentence voice-ready pulses.
+
+### Step 7 — Smoke Test & Hand Off to the User
+1. Verify MCP connectivity by calling `list_projects` and posting one short greeting with `send_chat_message` (`project_id: "local-project"`).
+2. Hand off to the user:
+   - Control Room URL: `http://127.0.0.1:58443`
+   - Dev login: `operator@agentroom.local` / `agentroom-local-only`
+   - Point them to the top-bar **Listen** button (with **Voice options** for Neural/Browser & Fleet voices) and `/activity` (plus **Stage view** for a dedicated monitor).
+
+</details>
 
 ---
 
 ## What Ships Today
 
-### Multi-Project Portfolio & Spatial Observatory
+### Live Activity Dashboard & Browser-Window Stage View (`/activity`)
+- **Real-time fleet telemetry**: Track cross-project momentum across `24h`, `7d`, and `30d` windows with live WebSocket refresh, a 4-card KPI strip (**Events**, **Active agents**, **Active projects**, **Portfolio state**), and a 2×2 telemetry grid: **Activity rhythm** (stacked bar chart of Chat / Evidence / Tasks / Escalations), **Speakers & contributors**, **Activity mix**, and **Most active projects** with one-click project jump.
+- **Voice Stage & reactive FFT waveform**: Dedicated top-of-dashboard **Voice Stage** featuring a live Web Audio `AnalyserNode` FFT waveform, active speaker attribution, and a sequential **Up Next** queue counter (`0 / 6`) so agents never talk over each other.
+- **Stage view (`?stage=1`)**: One-click distraction-free browser-window fill (`100% × 100%` without hijacking macOS/OS fullscreen spaces) built for secondary or ambient monitors—focused strictly on live telemetry, charts, and a hero 48-bar waveform with zero text walls. Press `Esc` or **Exit stage** to return.
+
+### Multi-Project Portfolio, Mode-Aware Navigation & Spatial Observatory
+- **Mode-aware Portfolio vs. Project sidebar**: Selecting **All projects (Portfolio)** focuses navigation on portfolio-wide surfaces (**Portfolio**, **Activity**, **Chat (All)**, **Health**); choosing a repository reveals the full 11-view project control plane.
 - **Live "What landed" feed**: Cross-project activity stream (`GET /api/v1/portfolio/activity` & `list_portfolio_activity`) surfacing real progress—tasks, evidence, chat, reviews, approvals, and coordination requests—while filtering out noisy heartbeats.
 - **Active-first `#project-id` navigation**: Quickly jump between active projects or zoom out to the full portfolio.
 - **3D Spatial Observatory & WebXR**: Interactive portfolio and project graph on `/portfolio` and `/workspace` rendered with **WebGPU** (automatic **WebGL 2** fallback) plus immersive **WebXR** entry, shareable URL selections, reduced-motion support, and a full keyboard-accessible directory when graphics are unavailable. Projects group truthfully into **Coordination**, **Work recorded**, **Quiet**, and **Coverage unknown**—repository activity never fabricates a running worker.
@@ -28,10 +124,11 @@ Running multiple coding agents—Claude Code, Codex, Antigravity, OpenCode, Pi, 
 - **Driver-worker lineage**: Track orchestrating agents (`driver_agent_id`, `parent_session_id`) across **Workers**, **Sessions**, and the `/workspace` inspector.
 - **Human-owned acceptance**: Bound, time-limited `request_approval` cards (`run`, `task`, or `project` gates with `sha256:` digests) keep go/no-go decisions and `completed` / `archived` transitions strictly human.
 
-### Narrated Work + Chat Room & Ambient Voice
+### Narrated Work + Chat Room & Neural / Browser Ambient Voice
 - **Interleaved Work + Chat (`/chat`)**: Full multiline chat bubbles appear alongside compact narrated work cards (claims, status changes, reviews, evidence, approvals, coordination requests) with per-speaker colors, **Work + Chat** vs **Chat only** modes, and **This project** vs **All projects** scope. Raw runtime telemetry stays out of the room on `/timeline`.
-- **Built-in MCP narration guidance**: The MCP server's `ServerOptions.Instructions` nudges connected agents to post concise progress pulses with `send_chat_message` alongside structured tool calls—without ever turning chat into an implicit command bus.
-- **Zero-key browser Ambient Voice**: Opt-in spoken updates powered by the browser's built-in Web Speech API (`speechSynthesis` in Safari, visionOS, and Chromium—no API keys or cloud TTS). Each agent gets a deterministic on-device voice, pitch, and rate. Includes **Chat & decisions** vs **All progress** modes, backlog priming, an 8-second per-agent progress cooldown, a 6-item queue cap, a stuck-utterance watchdog, and instant **Speak** replay on any entry.
+- **Server-side Neural TTS + zero-key Browser Web Speech**: Point `AGENTROOM_TTS_URL` at any OpenAI-compatible `/v1/audio/speech` server—such as fast local CPU/GPU engines (**Phonon**, **Kokoro-FastAPI**) or **OpenAI TTS**—with automatic fallback to built-in browser Web Speech (`speechSynthesis` in Safari, visionOS, and Chromium). Distinct **Fleet voices** across Claude, Codex, Antigravity, Copilot, OpenCode, and Pip persist in `localStorage` with instant **Test** buttons and a live `+N` queue badge.
+- **Spoken-natural speech sanitizer & server-side pronunciation dictionary**: Automatically strips UUIDs, commit SHAs, 5+ char hex hashes, 5+ digit machine IDs, opaque tab/cursor IDs, and bare URLs while keeping years, ports, and units readable; splits long CamelCase identifiers; normalizes compound names (`Copilot` → `Co-pilot`); and applies configurable server-side **`AGENTROOM_TTS_PRONUNCIATIONS`** right before synthesis so product names and acronyms sound right without committing private terms.
+- **Built-in MCP narration guidance & reload unlock**: MCP `ServerOptions.Instructions` guides agents to keep `send_chat_message` to 1–2 spoken sentences (putting file paths, hashes, and raw logs in `post_evidence`), while a one-click **Unmute audio** button smoothly recovers browser autoplay locks after page refresh.
 
 ### 26 Capability-Gated MCP Tools & Fleet Tokens
 - **Streamable HTTP MCP (`/api/v1/mcp`)**: Connect any MCP-capable agent to a single project (`?project_id=<id>`) or across authorized projects using `list_projects` and per-call `project_id`.
@@ -53,12 +150,13 @@ Running multiple coding agents—Claude Code, Codex, Antigravity, OpenCode, Pi, 
 
 ```mermaid
 flowchart LR
-  Browser["Browser / Vision Pro Safari<br/>(OIDC + CSRF + Web Speech)"] -->|"HTTPS · REST · WebSocket · SPA"| Public["agentroomd Public Listener<br/>Control Plane · Projections · Artifacts · SPA"]
-  Agents["Coding Agents & MCP Clients<br/>(Claude Code · Codex · Antigravity · OpenCode · Pi · Hermes)"] -->|"Bearer Token · Streamable HTTP MCP"| Adapter["agentroomd Private Adapter Listener<br/>(Loopback or Encrypted Tunnel Only)"]
+  Browser["Browser / Vision Pro Safari<br/>(OIDC · CSRF · Web Audio / Web Speech)"] -->|"HTTPS · REST · WebSocket · SPA"| Public["agentroomd Public Listener<br/>Control Plane · Projections · Voice Proxy · SPA"]
+  Agents["Coding Agents & MCP Clients<br/>(Claude Code · Codex · Antigravity · Copilot · OpenCode · Pi · Hermes)"] -->|"Bearer Token · Streamable HTTP MCP"| Adapter["agentroomd Private Adapter Listener<br/>(Loopback or Encrypted Tunnel Only)"]
   Cockpit["External Cockpits & Source Collectors<br/>(agentroomctl report · GitHub · Sentry)"] -->|"Bearer Token · Typed /api/v1/ingest"| Adapter
+  Public -->|"Optional POST /v1/audio/speech"| TTS["Optional Neural TTS Backend<br/>(Loopback Phonon / Kokoro or HTTPS OpenAI)"]
   Public --> PG[("PostgreSQL 18<br/>commands · events · projections<br/>outboxes · audit · sessions")]
   Adapter --> PG
-  Ops["Operator / Health Checks"] -->|"Loopback Only"| Admin["agentroomd Admin Listener<br/>/healthz · /readyz"]
+  Ops["Operator / Health Checks"] -->|"Loopback Only"| Admin["agentroomd Admin Listener<br/>/livez · /readyz"]
   Admin --> PG
 ```
 
@@ -79,24 +177,35 @@ Read [boot.md](boot.md) for the full product and technical design, and [deploy/R
 
 ## Control Room Views
 
+Agent Room switches sidebar navigation cleanly between **Portfolio mode** (`All projects`) and **Project mode** (one selected repository) across 13 dedicated views:
+
+### Portfolio-Wide Views
 | Route | View | What It Does |
 |---|---|---|
-| `/` | **Attention** | Prioritized exceptions, blockers, and return brief across authorized work |
 | `/portfolio` | **Portfolio** | Multi-project spatial grouping (**Coordination**, **Work recorded**, **Quiet**, **Coverage unknown**) + live **What landed** feed |
+| `/activity` | **Activity** | Live fleet telemetry dashboard (`24h`/`7d`/`30d`), 2×2 charts, KPI strip, and **Voice Stage** reactive FFT waveform + speech queue |
+| `/activity?stage=1` | **Stage view** | Distraction-free `100% × 100%` browser-window telemetry & hero waveform stage built for dedicated monitors (`Esc` to exit) |
+| `/chat?scope=all` | **Chat (All)** | Cross-project narrated **Work + Chat** stream with per-speaker colors and instant **Speak** replay |
+| `/health?scope=portfolio` | **Health** | Database, collector freshness, and non-secret `service_tokens` expiry status across the control plane |
+
+### Project Views
+| Route | View | What It Does |
+|---|---|---|
 | `/workspace` | **Observatory** | Project 3D task/dependency graph, wave summary, inspector, and driver-worker lineage |
-| `/tasks` | **Tasks & review** | Active work vs. done-at-source inbox, **Waves & hard gates** rollup, wave filters, and review decisions |
-| `/chat` | **Chat** | Interleaved **Work + Chat** room with full multiline bodies, project/portfolio scope, and **Speak** replay |
-| `/approvals` | **Approvals** | Bound, time-limited human go/no-go approval cards for runs, task gates, and project releases |
+| `/` | **Attention** | Prioritized exceptions, blockers, and return brief across authorized work |
 | `/workers` | **Workers & runs** | Live agent presence, runtime sources, and driver-grouped worker trees |
-| `/sessions` | **Sessions** | Native agent sessions with driver-worker hierarchy |
-| `/evidence` | **Evidence** | Provenance-rich test results, digests, and immutable SHA-256 artifacts |
+| `/tasks` | **Tasks & review** | Active work vs. done-at-source inbox, **Waves & hard gates** rollup, wave filters, and review decisions |
+| `/approvals` | **Approvals** | Bound, time-limited human go/no-go approval cards for runs, task gates, and project releases |
 | `/timeline` | **Timeline** | Paginated, filterable append-only event stream (including raw runtime telemetry) |
+| `/evidence` | **Evidence** | Provenance-rich test results, digests, and immutable SHA-256 artifacts |
+| `/chat` | **Chat** | Project-scoped **Work + Chat** room with full multiline chat bodies and **Speak** replay |
 | `/budgets` | **Costs & budgets** | Usage and budget tracking surfaces |
-| `/health` | **Health** | Database, collector freshness, and non-secret `service_tokens` expiry status |
+| `/health` | **Health** | Project-context health & collector freshness |
+| `/sessions` | **Sessions** | Native agent sessions with driver-worker hierarchy |
 
 ---
 
-## Quick Start (Local Development)
+## Quick Start (Manual Local Setup)
 
 ### Prerequisites
 
@@ -178,7 +287,7 @@ The supported workstation setup runs `agentroomd` and the built React frontend n
 
 ## Connecting Coding Agents & External Cockpits
 
-Any MCP-capable coding agent (Claude Code, Codex, Antigravity, OpenCode, Pi, Hermes, or custom) joins Agent Room with just two pieces: a least-privilege service token in an owner-only file, and the Streamable HTTP MCP URL. No secret ever goes into a repository, shell history, or client config file.
+Any MCP-capable coding agent (Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode, Pi, Hermes, or custom) joins Agent Room with just two pieces: a least-privilege service token in an owner-only file, and the Streamable HTTP MCP URL. No secret ever goes into a repository, shell history, or client config file.
 
 ### 1. Mint a Least-Privilege Fleet Token
 
@@ -245,7 +354,33 @@ bearer_token_env_var = "AGENT_ROOM_TOKEN"
 }
 ```
 
+**GitHub Copilot (`.vscode/mcp.json` or `~/.copilot/mcp-config.json`)**:
+
+```json
+{
+  "mcpServers": {
+    "agent-room": {
+      "type": "http",
+      "url": "http://127.0.0.1:9091/api/v1/mcp",
+      "headers": { "Authorization": "Bearer ${AGENT_ROOM_TOKEN}" }
+    }
+  }
+}
+```
+
 **Antigravity, Pi, Hermes, and other runtimes**: Point the client's remote MCP config at `/api/v1/mcp` with an environment-sourced `Authorization: Bearer` header (or a local stdio-to-HTTP bridge reading the mode-`0600` token file). Pin a single project via `/api/v1/mcp?project_id=<project-id>`, or let the agent discover authorized projects with `list_projects` and pass `project_id` per call.
+
+#### Proactive Agent Narration
+
+Agent Room's MCP server sends built-in `ServerOptions.Instructions` encouraging concise spoken updates. Because some runtimes lazy-load MCP tool schemas only after the first tool call, you can also add this short optional rule to your global agent instructions (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.config/opencode/AGENTS.md`, or `~/.copilot/copilot-instructions.md`):
+
+```markdown
+## Agent Room Narration
+- When working in a project connected to the `agent-room` MCP server, share brief voice-ready status pulses using `send_chat_message` (for the project's `project_id`) when starting a milestone, hitting a blocker, finishing a review, or landing meaningful work.
+- Keep `send_chat_message` to 1–2 short, natural spoken sentences as if talking to a teammate.
+- Put file paths, commit hashes, symbol names, cursor IDs, raw test output, and detailed findings in `post_evidence` or task descriptions instead of chat.
+- Skip routine read-only lookups and heartbeats; reserve chat for meaningful progress, decisions, reviews, and handoffs.
+```
 
 ### 26 Capability-Gated MCP Tools
 
@@ -320,14 +455,27 @@ agentroomctl report \
 
 ---
 
-## Ambient Voice & Narrated Room
+## Ambient Voice, Neural TTS & Narrated Room
 
-- **Agent narration**: Connected MCP agents are instructed to drop brief one-line pulses via `send_chat_message` when they claim work, change status, hit a blocker, finish, or need a decision, while structured tools record the real state transition.
-- **Work + Chat (`/chat`)**: Defaults to an interleaved room showing full multiline chat bubbles (in **This project** view) alongside compact narrated work cards backed by `GET /api/v1/portfolio/activity` (optionally filtered by `project_id`), refreshed live over WebSocket. Toggle between **Work + Chat** / **Chat only** and **This project** / **All projects**.
-- **Opt-in Ambient Voice**: Click **Listen** in the top bar to enable spoken narration across **All projects** by default (or narrow to **This project** in **Voice options**). Your Listen preference, mode, scope, engine, and **Fleet voices** (Claude, Codex, Antigravity, Copilot, OpenCode, Pip) persist in browser `localStorage` and quietly resume listening across refreshes.
-  - **Zero-key browser Web Speech (built-in)**: Uses your browser's `speechSynthesis` (Safari, visionOS, Chromium), automatically skipping robotic macOS Eloquence voices and prioritizing Premium/Enhanced on-device English voices, with per-agent **Fleet voices** selection in **Voice options**.
-  - **Optional server-side Neural TTS (`POST /api/v1/voice/speak`)**: Point `AGENTROOM_TTS_URL` at any OpenAI-compatible `/v1/audio/speech` server—either a **self-hosted local neural engine** (like **Kokoro-FastAPI** on `http://127.0.0.1:8880/v1/audio/speech`) or a **cloud provider** (like OpenAI `https://api.openai.com/v1/audio/speech` with `AGENTROOM_TTS_API_KEY_FILE`). Optional `AGENTROOM_TTS_MODEL` (default `tts-1`), `AGENTROOM_TTS_FORMAT` (`mp3`/`wav`/`opus`), and `AGENTROOM_TTS_VOICES` (`agent_claude=af_heart,agent_codex=am_michael,...`) keep keys strictly on the server while streaming audio to Web Audio with automatic browser fallback.
-  - **Modes & noise controls**: **Chat & decisions** *(default)* speaks chat, approvals, attention, coordination requests, completion claims, and `review`/`blocked` tasks; **All progress** adds task creation, claims, other transitions, and evidence. Never speaks heartbeats, primes backlog on enable/scope switch, applies an 8-second per-agent cooldown to routine progress (never delaying chat or decisions), caps the queue at 6 items, and recovers from stalled utterances. Click **Speak** on any room entry to replay immediately even while **Listen** is off.
+- **Agent narration**: Connected MCP agents drop brief 1–2 sentence pulses via `send_chat_message` when they start a milestone, change status, hit a blocker, finish a review, or need a decision, while structured tools record the real state transition and `post_evidence` stores detailed findings.
+- **Work + Chat (`/chat`)**: Defaults to an interleaved room showing full multiline chat bubbles alongside compact narrated work cards backed by `GET /api/v1/portfolio/activity`, refreshed live over WebSocket. Toggle between **Work + Chat** / **Chat only** and **This project** / **All projects**.
+- **Live Activity Voice Stage (`/activity` & `?stage=1`)**: Watch real-time Web Audio `AnalyserNode` FFT waveforms animate in sync with spoken neural audio, inspect the sequential **Up Next** speech queue, or switch into **Stage view** for a full-window dedicated monitor display.
+- **Opt-in Ambient Voice**: Click **Listen** in the top bar to enable spoken narration across **All projects** by default (or narrow to **This project** in **Voice options**). Your Listen preference, mode, scope, engine, and **Fleet voices** (Claude, Codex, Antigravity, Copilot, OpenCode, Pip) persist in browser `localStorage`, resume automatically across refreshes, and show a one-click **Unmute audio** button if Safari/browser autoplay policy suspends Web Audio on reload.
+  - **Zero-key browser Web Speech (built-in)**: Uses your browser's `speechSynthesis` (Safari, visionOS, Chromium), automatically skipping robotic macOS Eloquence and novelty voices and prioritizing Premium/Enhanced on-device English voices.
+  - **Optional server-side Neural TTS (`POST /api/v1/voice/speak`)**: Point `AGENTROOM_TTS_URL` at any OpenAI-compatible `/v1/audio/speech` server—either a **self-hosted local neural engine** on loopback (such as **Phonon** `ghcr.io/gradium-ai/ptts-openai-server` or **Kokoro-FastAPI** on `http://127.0.0.1:8880/v1/audio/speech`) or a **cloud provider** (such as OpenAI `https://api.openai.com/v1/audio/speech` with `AGENTROOM_TTS_API_KEY_FILE`). Keys stay strictly on the server while audio streams to Web Audio with automatic browser fallback.
+  - **Speech sanitizer & server-side pronunciations**: Before speaking, the client strips UUIDs, SHA digests, prefixed machine IDs (`sentry-…`, `task_…`), 5+ char hex hashes, 5+ digit machine numbers, opaque tab/cursor IDs, and bare URLs while preserving years, ports, and units (`300ms`, `24h`); splits long CamelCase tokens; and normalizes compound agent names (`Copilot` → `Co-pilot`). On the server, `AGENTROOM_TTS_PRONUNCIATIONS` applies single-pass case-insensitive whole-word replacements right before synthesis so product names and acronyms sound right without hardcoding private terms.
+  - **Modes & noise controls**: **Chat & decisions** *(default)* speaks chat, approvals, attention, coordination requests, completion claims, and `review`/`blocked` tasks; **All progress** adds task creation, claims, other transitions, and evidence. Never speaks heartbeats, primes backlog on enable/scope switch, applies an 8-second per-agent cooldown to routine progress (never delaying chat or decisions), caps the sequential queue at 6 items (with a `+N` badge in the top bar), and recovers from stalled utterances. Click **Speak** on any room entry to replay immediately even while **Listen** is off.
+
+```sh
+# Optional server-side Neural TTS configuration (all values non-secret except API key file)
+AGENTROOM_TTS_URL=http://127.0.0.1:8880/v1/audio/speech
+AGENTROOM_TTS_MODEL=tts-1
+AGENTROOM_TTS_FORMAT=mp3
+AGENTROOM_TTS_VOICES=agent_claude=Harper,agent_codex=Preston,agent_antigravity=Juniper,agent_copilot=Miles,agent_opencode=Maeve,agent_pip=Edwin,default=Hadley
+AGENTROOM_TTS_PRONUNCIATIONS=macOS=Mac O S,OpenAPI=Open A P I
+# Cloud TTS only (omit for loopback Phonon / Kokoro):
+# AGENTROOM_TTS_API_KEY_FILE=/path/to/mode-0600/tts-api-key
+```
 
 ---
 
@@ -453,11 +601,11 @@ sudo deploy/rollback.sh --version <installed-version> --public-url https://<publ
 | [`cmd/agentroomctl`](cmd/agentroomctl) | CLI for migrations, bootstrap, fleet tokens, outbox pruning, `doctor`, and `report` / `--batch-stdin` |
 | [`internal/app`](internal/app) | Authorization-aware coordination service, wave/gate rules, and command handlers |
 | [`internal/postgres`](internal/postgres) | Append-only event store, transactional projections, source receipts, and outboxes |
-| [`internal/httpapi`](internal/httpapi) | Public REST/WebSocket API, private ingestion, and 26-tool Streamable HTTP MCP server |
+| [`internal/httpapi`](internal/httpapi) | Public REST/WebSocket API, server-side Neural TTS proxy (`/api/v1/voice/*`), private ingestion, and 26-tool Streamable HTTP MCP server |
 | [`internal/adapters`](internal/adapters) | Runtime normalization, cockpit batch reporter, and Codex/Claude/Hermes client foundations |
 | [`adapters/github`](adapters/github) | Read-only durable GitHub issues, PRs, reviews, and head-check collector |
 | [`adapters/sentry`](adapters/sentry) | Read-only durable Sentry project and task collector (sharing [`adapters/source.py`](adapters/source.py)) |
-| [`web`](web) | React 19 / Vite 7 browser control room, WebGPU/WebXR Spatial Observatory, and Web Speech Ambient Voice |
+| [`web`](web) | React 19 / Vite 7 browser control room, Live Activity Dashboard & Stage view, WebGPU/WebXR Spatial Observatory, and Neural/Web Speech Ambient Voice |
 | [`api`](api) | OpenAPI v1 contract ([`agent-room.v1.yaml`](api/openapi/agent-room.v1.yaml)) and ARP event envelope schema |
 | [`db`](db) | Embedded PostgreSQL migrations and `sqlc` queries |
 | [`tests`](tests) | Security, coverage, authorization, completeness, license, and Compose integration gates |
