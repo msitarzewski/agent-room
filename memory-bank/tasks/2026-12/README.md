@@ -1,6 +1,17 @@
 # December 2026 Tasks
 
+## In progress — 2026-12-27
+
+- **Signed webhooks for Hermes (`3881d8af`)** — Pilot opt-in delivery of directed coordination requests with authenticated MCP checks and duplicate suppression.
+- **Portfolio and voice (`5045cbe5`)** — Verify batched portfolio overviews and voice recovery. See the [release checklist](../../releases/multi-agent-waves.md#remaining-operational--follow-up-items).
+
 ## Completed
+
+### 2026-12-10–13 — Neural voice, Activity, Stage view and agent installation (PRs #22–#33)
+
+- **#22–#28** recorded the prior release, added optional neural TTS and fleet voices, persisted Listen, restored audio after reload and improved spoken text and pronunciations.
+- **#29–#33** added portfolio navigation by mode, live `/activity` telemetry, a full-window waveform and charts at `/activity?stage=1`, and the [Agent Installation Runbook](../../../README.md#install-with-your-coding-agent).
+- [December 27 task record](271226_neural-voice-and-activity-stage.md) covers `main` through `6d75d8c`. The last documented live verification was `4d72c48`.
 
 ### 2026-12-01–10 — Portfolio activity, fleet access, Milestone 8 waves/cockpit bridge, Milestone 9 ambient voice, and README refresh (PRs #14–#21)
 

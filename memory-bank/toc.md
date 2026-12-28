@@ -1,19 +1,20 @@
 # Agent Room Memory Bank
 
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-27
 
 This index routes future sessions to the smallest useful context set. `boot.md` remains the founding product specification; the Memory Bank records working context, accepted decisions, implementation patterns, and operational procedures derived from it.
 
 ## Start Here
 
 1. [quick-start.md](./quick-start.md) — minimum project orientation
-2. [activeContext.md](./activeContext.md) — current state and pending decisions
+2. [activeContext.md](./activeContext.md) — signed webhook pilot for Hermes and portfolio/voice follow-up
 3. [progress.md](./progress.md) — roadmap and completion state
 4. [releases/multi-agent-waves.md](./releases/multi-agent-waves.md) — completed M8/M9 checklist and open operational follow-ups
 5. [tasks/2026-12/README.md](./tasks/2026-12/README.md) — current month
 
 ## Recent Task Records
 
+- [Neural voice, Activity and Stage view](./tasks/2026-12/271226_neural-voice-and-activity-stage.md) — PRs #22–#33 through `6d75d8c`, including the [Agent Installation Runbook](../README.md#install-with-your-coding-agent)
 - [Portfolio activity, multi-agent waves, and ambient voice](./tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md) — PRs #14–#21: `/portfolio` **"What landed"** feed, fleet (`all_except`) tokens & `create_project`, human-only completion, Milestone 8 durable wave/gate rollups + `--batch-stdin` cockpit bridge, Milestone 9 MCP narration + interleaved Work+Chat + browser Ambient Voice, and README refresh (live on `4d72c48`)
 - [Multi-agent waves and cockpit integration](./releases/multi-agent-waves.md) — completed Milestone 8 & Milestone 9 checklist (`4d72c48`) and remaining operational follow-ups
 - [Multi-project MCP, privacy hygiene, and runtime lineage](./tasks/2026-11/291126_multi-project-mcp-and-runtime-lineage.md) — PRs #10–#12: public privacy rules, multi-project MCP (`list_projects`, `create_task`, `request_approval`), Inbox done-at-source separation, 6 runtimes + driver/worker lineage, and 3-agent local onboarding

@@ -1,8 +1,9 @@
 # Multi-agent waves and cockpit integration
 
-**Updated:** 2026-12-10
-**State:** COMPLETE (Milestone 8 + Milestone 9 live on `4d72c48`; operational follow-ups open)
-**Baseline:** `4d72c48` live on remote Linux/amd64 host (`main` at `a2fd3dc`, PRs #14–#21 merged)
+**Updated:** 2026-12-27
+**State:** Milestones 8 and 9 complete. Signed webhooks and portfolio/voice follow-ups in progress.
+
+**Baseline:** `main` at `6d75d8c` (PR #33). Last documented live verification at `4d72c48` (PR #20).
 
 ## Objective
 
@@ -40,9 +41,16 @@ Keep a crisp separation of responsibilities:
 - [x] Surface live driver-worker trees, active runs, and wave/gate status cleanly inside `/workspace` (PR #19).
 - [x] Add MCP `ServerOptions.Instructions` narration guidance, interleaved **Work + Chat** room on `/chat`, and opt-in zero-key browser Web Speech **Ambient Voice** (Milestone 9, PR #20).
 
+### Merged after Milestone 9 (PRs #22–#33)
+
+- [x] Record the earlier promotion (#22) and add optional neural TTS with browser fallback, fleet voice controls, persisted Listen, audio unlock, spoken ID filtering and configurable pronunciations (#23–#28).
+- [x] Add mode-aware Portfolio navigation, live `/activity` telemetry, the reactive waveform and full-window Stage view (#29–#32).
+- [x] Publish the [Agent Installation Runbook](../../README.md#install-with-your-coding-agent) (#33). [December task record](../tasks/2026-12/271226_neural-voice-and-activity-stage.md)
+
 ### Remaining Operational & Follow-up Items
-- [ ] Polish Ambient Voice UX (default `All projects` scope on `/portfolio`, filter macOS Eloquence voices, expose per-agent voice picker & error visibility) and evaluate an optional server-side OpenAI-compatible `/v1/audio/speech` neural TTS adapter.
-- [ ] Onboard Pip (`agent_pip`, Hermes) with least-privilege hooks, scoped token, and MCP tools once Hermes returns to its primary model.
+- [ ] **Signed webhook pilot for Hermes (`3881d8af`)** — Deliver only opted-in, directed coordination requests. Verify signed metadata, freshness, recipient and current MCP state. Confirm one acknowledgement across retries and restart, no action on unrelated chat or stale work, and observable replay and disable controls.
+- [ ] **Portfolio and voice (`5045cbe5`)** — Verify batched portfolio overviews and voice recovery before integration.
+- [ ] Agree on the Hermes receiver contract and obtain operator approval before live enablement. Keep Pip onboarding scoped to least-privilege hooks, tokens and MCP tools.
 - [ ] Configure encrypted off-host backup replication with a verified restore drill, and complete physical Vision Pro spatial comfort/input/frame-pacing acceptance.
 
 ## Reuse & Architecture Rules

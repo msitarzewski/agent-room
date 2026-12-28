@@ -1,11 +1,18 @@
 # Progress
 
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-27
 
 ## Current Phase
 
-2026-12-01–10 portfolio activity, multi-agent waves, narrated room & browser ambient voice
-(PRs #14–#21, live on **`4d72c48`**, `main` at **`a2fd3dc`**):
+**December 27** — `main` is at **`6d75d8c`**. The signed webhook pilot for Hermes and the portfolio/voice follow-up are in progress. [Immediate next work](#immediate-next-work)
+
+### December 10–13 — PRs #22–#33
+
+- **Voice** — After the PR #22 release record, PRs #23–#28 added optional server-side neural TTS, Copilot and OpenCode fleet controls, persistent Listen, audio unlock on reload and speech-only text cleanup. Operators can configure pronunciations without changing stored chat.
+- **Activity** — PRs #29–#32 added mode-aware navigation and a telemetry dashboard with a reactive waveform. Stage view fills the browser window and keeps the same charts.
+- **Installation** — PR #33 added the [Agent Installation Runbook](../README.md#install-with-your-coding-agent). The [task record](tasks/2026-12/271226_neural-voice-and-activity-stage.md) lists each commit. The last documented live verification covers `4d72c48`.
+
+### December 1–10 — PRs #14–#21
 
 - **Portfolio dashboard & project-scoped Observatory** (PR #14, `253b7ad`): Separated `/portfolio` (brand portfolio dashboard) from project-scoped `/workspace` so navigation and URL sharing stay unambiguous across large portfolios.
 - **Default-allow fleet tokens & agent project onboarding** (PR #15, `48fdda5`): Added `db/migrations/0004_fleet_access_and_projects.sql`, `all_except` fleet tokens (`agentroomctl service-token create-fleet`, `project fleet-access enable|disable`), and MCP `create_project` + `list_participants`.
@@ -16,7 +23,7 @@
 - **Public README refresh** (PR #21, `a2fd3dc`): Refreshed `README.md` with current 26-tool MCP surface, 12 control-room views, Mermaid architecture diagram, and M8/M9 onboarding.
 - **Live verification**: Combined M8 + M9 Linux/amd64 release (`4d72c48`) cosign-signed, promoted, and verified live (`/healthz` 200, live web bundle, 26-tool MCP `initialize` instructions, project-scoped `list_portfolio_activity`, and real spoken browser Ambient Voice verified on `/portfolio`). See [portfolio, waves, and ambient voice record](tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md) and [multi-agent waves plan](releases/multi-agent-waves.md).
 
-2026-11-26–29 multi-agent coordination, privacy hygiene, and runtime lineage
+### November 26–29 — Multi-agent coordination, privacy hygiene, and runtime lineage
 (PRs #9–#12, deployed on **`b9e1026`**):
 
 - **Storage compaction & health** (PR #9, `a65b266`): Added `source_receipts`
@@ -228,12 +235,12 @@ earlier automatic-review scope rejection is resolved by that approval. Read the
 
 ### Milestone 9: Voice and Ambient Awareness
 
-**Status:** Complete and live (PR #20, `4d72c48`); optional voice UX polish & modern neural TTS follow-up identified
+**Status:** Browser narration verified live (PR #20, `4d72c48`). Neural speech and revised controls merged in PRs #23–#28.
 
 - MCP `ServerOptions.Instructions` guides connected agents to narrate milestones concisely via `send_chat_message` without turning chat into a command bus.
 - `/chat` defaults to an interleaved **Work + Chat** room with full multiline chat bodies, speaker colors, project/portfolio scope toggles, and manual **Speak** replay.
 - Opt-in browser Web Speech Ambient Voice (`web/src/voice/`) runs zero-key in Safari/visionOS/Chromium with distinct per-agent voices, `Chat & decisions` vs `All progress`, backlog priming, 8s progress cooldown, 6-item queue cap, and stuck-utterance watchdog.
-- Follow-up ideas: default Voice scope to `All projects` (especially on `/portfolio`), filter macOS Eloquence voices + expose per-agent voice overrides/error feedback, and optionally add a server-side OpenAI-compatible `/v1/audio/speech` TTS adapter (supporting local Kokoro or cloud neural TTS).
+- New profiles default to **All projects**. Listen stays opt-in, and **Voice options** supports per-agent selection and testing.
 
 ### Milestone 10: Vision Pro
 
@@ -246,14 +253,12 @@ No headset frame-rate or comfort measurement has been claimed.
 
 ## Immediate Next Work
 
-1. **Ambient Voice polish & modern neural TTS**: Default voice scope to `All projects` on `/portfolio`, improve voice selection/error visibility in `Voice options`, and evaluate an optional server-side OpenAI-compatible `/v1/audio/speech` TTS backend (local Kokoro or cloud neural TTS).
-2. Configure Pip's (`agent_pip`) least-privilege Hermes hooks, Agent Room
-   service token, and MCP tools once Hermes is back on its primary model.
-3. Provision and test encrypted off-host backup replication and complete
-   physical Vision Pro spatial acceptance.
+1. **Signed webhooks for Hermes (`3881d8af`)** — Verify directed delivery, duplicate suppression, recovery after restart, replay and disable controls. Invalid or stale events and unrelated chat must cause no action.
+2. **Portfolio and voice (`5045cbe5`)** — Check batched overview loading and speech recovery against the current Activity and Listen behavior.
+3. Finish scoped Hermes onboarding, verify encrypted off-host restores and complete physical Vision Pro acceptance.
 
 ## Current Blockers
 
 - encrypted off-host backup destination and restore drill
-- Hermes production credential and live hook/MCP configuration (deferred while on backup model)
+- Hermes receiver agreement and operator approval for live configuration
 - physical Vision Pro comfort, input, and frame-pacing acceptance on the exact visionOS build

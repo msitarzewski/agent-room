@@ -15,7 +15,7 @@ opening a public issue.
 ## Development
 
 Use the pinned Go, Node.js, and npm versions and follow the setup in
-[README.md](README.md#install-and-verify-the-source-tree). Keep development
+[README.md](README.md#quick-start-manual-local-setup). Keep development
 data and credentials isolated from production.
 
 Before submitting a pull request, run:
