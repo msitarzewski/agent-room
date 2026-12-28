@@ -67,6 +67,7 @@ var (
 		"resource:read", "resource:write", "event:read", "event:ingest", "overview:read",
 		"task:transition", "attention:manage", "approval:request", "approval:decide",
 		"claim:review", "run:pause", "run:resume", "run:cancel", "run:message", "run:redirect",
+		"webhook:manage",
 	}
 )
 

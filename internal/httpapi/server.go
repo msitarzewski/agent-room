@@ -144,6 +144,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/approvals", s.requestApproval)
 	mux.HandleFunc("POST /api/v1/artifacts", s.uploadArtifact)
 	mux.HandleFunc("GET /api/v1/artifacts/{id}/content", s.downloadArtifact)
+	s.registerWebhookRoutes(mux)
 	if s.spa != nil {
 		mux.Handle("/", s.spa)
 	}

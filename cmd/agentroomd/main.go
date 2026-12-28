@@ -22,6 +22,7 @@ import (
 	"github.com/msitarzewski/agent-room/internal/postgres"
 	"github.com/msitarzewski/agent-room/internal/realtime"
 	"github.com/msitarzewski/agent-room/internal/runner"
+	"github.com/msitarzewski/agent-room/internal/webhook"
 	"github.com/msitarzewski/agent-room/internal/webui"
 )
 
@@ -103,7 +104,17 @@ func run() error {
 	} else if cfg.CodexBin != "" || cfg.ClaudeBin != "" {
 		slog.Warn("managed runtimes are disabled outside development mode; configure an isolated worker service before enabling production execution")
 	}
+	webhooks, err := webhook.New(cfg.SessionSecret, cfg.WebhookAllowedOrigins)
+	if err != nil {
+		return fmt.Errorf("AGENTROOM_WEBHOOK_ALLOWED_ORIGINS: %w", err)
+	}
+	service.SetWebhooks(webhooks)
 	go repo.RunOutbox(ctx, hub, func(err error) { slog.Error("event outbox dispatch failed", "error", err) })
+	webhooksDrained := make(chan struct{})
+	go func() {
+		defer close(webhooksDrained)
+		repo.RunWebhookDeliveries(ctx, webhooks, app.DefaultWebhookRetryPolicy(), func(err error) { slog.Error("webhook delivery failed", "error", err) })
+	}()
 	go runArtifactGC(ctx, artifactStore, repo)
 	api := httpapi.New(service, authManager, hub, spa, artifactStore, cfg.MaxRequestBytes, cfg.MaxArtifactBytes, cfg.PublicURL, cfg.AllowedOrigins, cfg.TrustedProxyCIDRs, cfg.Dev)
 	if cfg.TTSURL != "" {
@@ -183,6 +194,11 @@ func run() error {
 	publicErr := publicServer.Shutdown(shutdownCtx)
 	adminErr := adminServer.Shutdown(shutdownCtx)
 	adapterErr := adapterServer.Shutdown(shutdownCtx)
+	select {
+	case <-webhooksDrained:
+	case <-shutdownCtx.Done():
+		slog.Warn("shutdown timed out with a webhook attempt in flight; it will be retried after its lease expires")
+	}
 	return errors.Join(publicErr, adminErr, adapterErr)
 }
 

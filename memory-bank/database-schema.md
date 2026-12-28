@@ -2,7 +2,7 @@
 
 **Status:** Domain model, not a database migration
 
-**Last updated:** 2026-10-15
+**Last updated:** 2026-12-27
 
 PostgreSQL 18 is the selected storage engine. These entities and invariants
 remain independent of physical schema details.
@@ -103,6 +103,23 @@ Attributable decision bound to an exact command or action version, with scope, e
 ### Intervention
 
 Requested and executed control action with actor, target, policy decision, impact class, outcome, and resulting events.
+
+### WebhookSubscription
+
+Human-managed route that wakes one agent in one project. Stores the recipient,
+an event-type allowlist, an approved destination, a sealed signing secret that
+is never returned on reads, an enabled flag, and a version. At most one enabled
+subscription exists per project, recipient, and destination.
+
+### WebhookDelivery
+
+Durable delivery state for one event and one subscription, unique on that pair.
+Stores identifiers, status (pending, delivering, delivered, dead, or skipped),
+attempts, replays, the next attempt or lease expiry, and a bounded last outcome.
+It never stores request text or receiver output.
+
+Migration `0006` holds both in dedicated tables rather than generic resources,
+because they need lease-based claiming and must stay out of project projections.
 
 ## Policy and Operations
 

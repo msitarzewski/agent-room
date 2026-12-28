@@ -89,11 +89,12 @@ type OidcState struct {
 }
 
 type Project struct {
-	ID        string             `json:"id"`
-	Name      string             `json:"name"`
-	Version   int64              `json:"version"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ID                 string             `json:"id"`
+	Name               string             `json:"name"`
+	Version            int64              `json:"version"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	FleetAccessEnabled bool               `json:"fleet_access_enabled"`
 }
 
 type ProjectMembership struct {
@@ -139,15 +140,26 @@ type SchemaMigration struct {
 }
 
 type ServiceToken struct {
-	TokenHash    []byte             `json:"token_hash"`
-	ID           string             `json:"id"`
-	Name         string             `json:"name"`
-	ActorID      string             `json:"actor_id"`
-	ProjectIds   []string           `json:"project_ids"`
-	Capabilities []string           `json:"capabilities"`
-	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
-	RevokedAt    pgtype.Timestamptz `json:"revoked_at"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	TokenHash          []byte             `json:"token_hash"`
+	ID                 string             `json:"id"`
+	Name               string             `json:"name"`
+	ActorID            string             `json:"actor_id"`
+	ProjectIds         []string           `json:"project_ids"`
+	Capabilities       []string           `json:"capabilities"`
+	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	RevokedAt          pgtype.Timestamptz `json:"revoked_at"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	ProjectScope       string             `json:"project_scope"`
+	ExcludedProjectIds []string           `json:"excluded_project_ids"`
+}
+
+type SourceReceipt struct {
+	ProjectID       string             `json:"project_id"`
+	SourceSystem    string             `json:"source_system"`
+	LastReceivedAt  pgtype.Timestamptz `json:"last_received_at"`
+	LastCollectedAt pgtype.Timestamptz `json:"last_collected_at"`
+	LastEventID     string             `json:"last_event_id"`
+	LastPayload     []byte             `json:"last_payload"`
 }
 
 type UserAccount struct {
@@ -169,4 +181,40 @@ type WebSession struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	LastSeenAt  pgtype.Timestamptz `json:"last_seen_at"`
 	OidcSubject *string            `json:"oidc_subject"`
+}
+
+type WebhookDelivery struct {
+	ID              string             `json:"id"`
+	SubscriptionID  string             `json:"subscription_id"`
+	EventID         string             `json:"event_id"`
+	ProjectID       string             `json:"project_id"`
+	EventType       string             `json:"event_type"`
+	Recipient       string             `json:"recipient"`
+	ResourceID      string             `json:"resource_id"`
+	ResourceVersion int64              `json:"resource_version"`
+	OccurredAt      pgtype.Timestamptz `json:"occurred_at"`
+	Status          string             `json:"status"`
+	Attempts        int32              `json:"attempts"`
+	Replays         int32              `json:"replays"`
+	NextAttemptAt   pgtype.Timestamptz `json:"next_attempt_at"`
+	LastAttemptAt   pgtype.Timestamptz `json:"last_attempt_at"`
+	LastHttpStatus  *int32             `json:"last_http_status"`
+	LastError       *string            `json:"last_error"`
+	DeliveredAt     pgtype.Timestamptz `json:"delivered_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+type WebhookSubscription struct {
+	ID               string             `json:"id"`
+	ProjectID        string             `json:"project_id"`
+	Recipient        string             `json:"recipient"`
+	EventTypes       []string           `json:"event_types"`
+	Url              string             `json:"url"`
+	SecretCiphertext []byte             `json:"secret_ciphertext"`
+	Enabled          bool               `json:"enabled"`
+	Version          int64              `json:"version"`
+	CreatedBy        string             `json:"created_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }

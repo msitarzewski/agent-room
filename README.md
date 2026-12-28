@@ -524,6 +524,20 @@ python3 -B adapters/github/agentroom_github.py \
 
 Pip is a persistent Hermes participant distinct from any physical host. Hermes stays authoritative for Pip's memory, skills, conversations, and native sessions; Agent Room records normalized coordination state and source links through separate OS users, credentials, and private adapter/MCP listeners. No production Hermes connector process or in-process worker launcher ships in this repository.
 
+### Signed Wake Webhooks
+
+An agent can be woken when a coordination request is addressed to it, instead of polling. Agent Room sends a signed, identifiers-only envelope with durable retries; the receiver verifies it, then reads and acts through MCP. Nothing is sent until the host operator approves the receiver's exact origin.
+
+```sh
+# Private daemon configuration: AGENTROOM_WEBHOOK_ALLOWED_ORIGINS=http://127.0.0.1:8644
+agentroomctl webhook create <project-id> <recipient-agent-id> http://127.0.0.1:8644/<path>  # prints the signing secret once
+agentroomctl webhook deliveries <project-id> <subscription-id> [status]
+agentroomctl webhook replay <project-id> <subscription-id> <delivery-id>
+agentroomctl webhook disable <project-id> <subscription-id>
+```
+
+The receiver contract, a verification example, and operator procedures are in [signed wake webhooks](memory-bank/releases/signed-wake-webhooks.md). Hermes needs a bridge or an approved contract extension first; see [Hermes compatibility](memory-bank/releases/signed-wake-webhooks.md#hermes-compatibility).
+
 ---
 
 ## Verification & Quality Gates
@@ -598,10 +612,11 @@ sudo deploy/rollback.sh --version <installed-version> --public-url https://<publ
 | Path | Responsibility |
 |---|---|
 | [`cmd/agentroomd`](cmd/agentroomd) | Control-plane daemon (public API/WS/SPA, private adapter/MCP, loopback admin) |
-| [`cmd/agentroomctl`](cmd/agentroomctl) | CLI for migrations, bootstrap, fleet tokens, outbox pruning, `doctor`, and `report` / `--batch-stdin` |
+| [`cmd/agentroomctl`](cmd/agentroomctl) | CLI for migrations, bootstrap, fleet tokens, wake webhooks, outbox pruning, `doctor`, and `report` / `--batch-stdin` |
 | [`internal/app`](internal/app) | Authorization-aware coordination service, wave/gate rules, and command handlers |
 | [`internal/postgres`](internal/postgres) | Append-only event store, transactional projections, source receipts, and outboxes |
 | [`internal/httpapi`](internal/httpapi) | Public REST/WebSocket API, server-side Neural TTS proxy (`/api/v1/voice/*`), private ingestion, and 26-tool Streamable HTTP MCP server |
+| [`internal/webhook`](internal/webhook) | Signed wake-up sender, destination policy, and signing-secret sealing |
 | [`internal/adapters`](internal/adapters) | Runtime normalization, cockpit batch reporter, and Codex/Claude/Hermes client foundations |
 | [`adapters/github`](adapters/github) | Read-only durable GitHub issues, PRs, reviews, and head-check collector |
 | [`adapters/sentry`](adapters/sentry) | Read-only durable Sentry project and task collector (sharing [`adapters/source.py`](adapters/source.py)) |
@@ -611,7 +626,7 @@ sudo deploy/rollback.sh --version <installed-version> --public-url https://<publ
 | [`tests`](tests) | Security, coverage, authorization, completeness, license, and Compose integration gates |
 | [`deploy`](deploy) | Signed release builder, host hardening, promotion, rollback, backup, and restore scripts |
 | [`third_party`](third_party) | Redistributable runtime dependency licenses |
-| [`memory-bank`](memory-bank) | Architecture records, release checklists ([spatial](memory-bank/releases/spatial-workspace.md), [coordination](memory-bank/releases/agent-coordination-workspace.md), [multi-agent waves](memory-bank/releases/multi-agent-waves.md)), and agent working context |
+| [`memory-bank`](memory-bank) | Architecture records, release checklists ([spatial](memory-bank/releases/spatial-workspace.md), [coordination](memory-bank/releases/agent-coordination-workspace.md), [multi-agent waves](memory-bank/releases/multi-agent-waves.md), [signed wake webhooks](memory-bank/releases/signed-wake-webhooks.md)), and agent working context |
 
 ---
 

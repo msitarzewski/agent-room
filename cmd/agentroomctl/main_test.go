@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +14,10 @@ import (
 	"time"
 
 	"github.com/msitarzewski/agent-room/internal/adapters"
+	"github.com/msitarzewski/agent-room/internal/app"
 	"github.com/msitarzewski/agent-room/internal/auth"
+	"github.com/msitarzewski/agent-room/internal/domain"
+	"github.com/msitarzewski/agent-room/internal/webhook"
 )
 
 func TestReportDispatchDoesNotLoadDaemonConfigOrDatabase(t *testing.T) {
@@ -127,5 +133,105 @@ func TestReportBatchStdin(t *testing.T) {
 	}
 	if err := run(); err == nil || !strings.Contains(err.Error(), "invalid cockpit JSON") {
 		t.Fatalf("invalid batch error = %v", err)
+	}
+}
+
+// recordingWebhooks captures what the CLI asks of storage. Behaviour against
+// PostgreSQL is covered by the webhook integration tests.
+type recordingWebhooks struct {
+	app.Repository
+	commands []domain.Command
+	enabled  []bool
+	query    app.WebhookDeliveryQuery
+}
+
+func (r *recordingWebhooks) CoordinationRecipientExists(context.Context, string, domain.CoordinationRecipient) (bool, error) {
+	return true, nil
+}
+
+func (r *recordingWebhooks) CreateWebhookSubscription(_ context.Context, command domain.Command, item domain.WebhookSubscription, _ []byte) (domain.WebhookSubscription, bool, error) {
+	r.commands = append(r.commands, command)
+	return item, false, nil
+}
+
+func (r *recordingWebhooks) SetWebhookSubscriptionEnabled(_ context.Context, command domain.Command, enabled bool) (domain.WebhookSubscription, bool, error) {
+	r.commands, r.enabled = append(r.commands, command), append(r.enabled, enabled)
+	return domain.WebhookSubscription{ID: command.SubjectID, Enabled: enabled}, false, nil
+}
+
+func (r *recordingWebhooks) WebhookSubscription(_ context.Context, projectID, id string) (domain.WebhookSubscription, error) {
+	if id == "missing" {
+		return domain.WebhookSubscription{}, app.ErrNotFound
+	}
+	return domain.WebhookSubscription{ID: id, ProjectID: projectID, Version: 7}, nil
+}
+
+func (r *recordingWebhooks) WebhookSubscriptions(context.Context, string) ([]domain.WebhookSubscription, error) {
+	return []domain.WebhookSubscription{{ID: "whsub_a"}}, nil
+}
+
+func (r *recordingWebhooks) WebhookDeliveries(_ context.Context, _, _ string, query app.WebhookDeliveryQuery) (app.WebhookDeliveryPage, error) {
+	r.query = query
+	return app.WebhookDeliveryPage{Items: []domain.WebhookDelivery{{ID: "whdel_a", Status: "dead"}}}, nil
+}
+
+func (r *recordingWebhooks) ReplayWebhookDelivery(_ context.Context, command domain.Command, _ string) (domain.WebhookDelivery, bool, error) {
+	r.commands = append(r.commands, command)
+	return domain.WebhookDelivery{ID: command.SubjectID, Status: "pending"}, false, nil
+}
+
+func TestWebhookCommands(t *testing.T) {
+	gateway, err := webhook.New([]byte("agentroomctl webhook test session secret"), []string{"http://127.0.0.1:8644"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository := &recordingWebhooks{}
+	service := app.NewService(repository, nil)
+	service.SetWebhooks(gateway)
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := webhookCommand(context.Background(), service, args, &out)
+		return out.String(), err
+	}
+
+	for name, check := range map[string]struct {
+		args   []string
+		output string
+		secret bool
+	}{
+		"create":            {[]string{"create", "project", "agent_hermes", "http://127.0.0.1:8644/hook"}, `"recipient":"agent_hermes"`, true},
+		"create with event": {[]string{"create", "project", "agent_hermes", "http://127.0.0.1:8644/hook", "coordination_request.created"}, `"enabled":true`, true},
+		"list":              {[]string{"list", "project"}, `"items":[{"id":"whsub_a"`, false},
+		"replay":            {[]string{"replay", "project", "whsub_a", "whdel_a"}, `"id":"whdel_a"`, false},
+	} {
+		output, err := run(check.args...)
+		if err != nil || !strings.Contains(output, check.output) || strings.Contains(output, `"secret":"arwh_`) != check.secret {
+			t.Errorf("%s: output=%s err=%v", name, output, err)
+		}
+	}
+
+	repository.commands = nil
+	for _, action := range []string{"enable", "disable"} {
+		if _, err := run(action, "project", "whsub_a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := repository.commands[0], repository.commands[1]
+	if first.ExpectedVersion != 7 || first.ActorID != "local-operator" || first.IdempotencyKey == second.IdempotencyKey || !repository.enabled[0] || repository.enabled[1] {
+		t.Fatalf("commands=%+v enabled=%v", repository.commands, repository.enabled)
+	}
+	if _, err := run("deliveries", "project", "whsub_a", "dead", "next-page"); err != nil || repository.query.Status != "dead" || repository.query.Cursor != "next-page" {
+		t.Fatalf("query=%+v err=%v", repository.query, err)
+	}
+	if _, err := run("disable", "project", "missing"); err != app.ErrNotFound {
+		t.Fatalf("missing err=%v", err)
+	}
+	if _, err := run("create", "project", "agent_hermes", "http://127.0.0.1:9999/hook"); err == nil || !strings.Contains(err.Error(), "AGENTROOM_WEBHOOK_ALLOWED_ORIGINS") {
+		t.Fatalf("unapproved err=%v", err)
+	}
+	for _, args := range [][]string{nil, {"list"}, {"list", "project", "extra"}, {"create", "project", "agent"}, {"enable", "project"}, {"deliveries", "project"}, {"replay", "project", "whsub_a"}, {"delete", "project", "whsub_a"}} {
+		if err := webhookCommand(context.Background(), service, args, io.Discard); err == nil || !strings.HasPrefix(err.Error(), "usage:") {
+			t.Errorf("%v err=%v", args, err)
+		}
 	}
 }

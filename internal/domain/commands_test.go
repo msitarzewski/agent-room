@@ -147,3 +147,37 @@ func TestSourceObservationIdentitiesPreserveSentryAndIsolateGitHub(t *testing.T)
 		}
 	}
 }
+
+func TestDirectedWakeAcceptsOnlyRequestsAddressedToAnotherAgent(t *testing.T) {
+	event := func(mutate func(*Event, *CoordinationRequest)) Event {
+		request := CoordinationRequest{Base: Base{ID: "request", ProjectID: "project", Version: 1}, Title: "Private title", Body: "Private body",
+			OwnerID: "agent_requester", OwnerType: "agent", Recipient: CoordinationRecipient{Type: "agent", ID: "agent_hermes"}, Status: "open"}
+		value := Event{ID: "event", ProjectID: "project", Type: WebhookCoordinationCreated, SubjectType: ResourceCoordinationRequest,
+			SubjectID: "request", ActorID: "agent_requester", OccurredAt: time.Date(2026, 12, 27, 6, 0, 0, 0, time.FixedZone("test", -6*3600))}
+		mutate(&value, &request)
+		if value.Payload == nil {
+			value.Payload, _ = json.Marshal(map[string]any{"resource": request})
+		}
+		return value
+	}
+	envelope, ok := DirectedWake(event(func(*Event, *CoordinationRequest) {}))
+	want := WebhookEnvelope{EventID: "event", EventType: WebhookCoordinationCreated, ProjectID: "project", Recipient: "agent_hermes",
+		ResourceID: "request", Version: 1, OccurredAt: time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)}
+	if !ok || envelope != want {
+		t.Fatalf("envelope=%+v ok=%v", envelope, ok)
+	}
+	for name, mutate := range map[string]func(*Event, *CoordinationRequest){
+		"self":            func(e *Event, _ *CoordinationRequest) { e.ActorID = "agent_hermes" },
+		"human":           func(_ *Event, r *CoordinationRequest) { r.Recipient.Type = "human" },
+		"unaddressed":     func(_ *Event, r *CoordinationRequest) { r.Recipient.ID = "" },
+		"unversioned":     func(_ *Event, r *CoordinationRequest) { r.Version = 0 },
+		"response":        func(e *Event, _ *CoordinationRequest) { e.Type = "coordination_request.responded" },
+		"chat":            func(e *Event, _ *CoordinationRequest) { e.Type = "chat_message.created" },
+		"foreign-subject": func(e *Event, _ *CoordinationRequest) { e.SubjectType = ResourceAgent },
+		"malformed":       func(e *Event, _ *CoordinationRequest) { e.Payload = json.RawMessage(`[]`) },
+	} {
+		if _, ok := DirectedWake(event(mutate)); ok {
+			t.Errorf("%s event produced a wake", name)
+		}
+	}
+}

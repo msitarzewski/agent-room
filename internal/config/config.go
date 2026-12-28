@@ -48,6 +48,10 @@ type Config struct {
 	TTSFormat         string
 	Dev               bool
 	ConfigPath        string
+
+	// WebhookAllowedOrigins is the host-owned destination allowlist. Empty means
+	// no webhook subscription can be created or delivered.
+	WebhookAllowedOrigins []string
 }
 
 var known = map[string]struct{}{
@@ -65,7 +69,8 @@ var known = map[string]struct{}{
 	"AGENTROOM_SESSION_SECRET_FILE": {}, "AGENTROOM_OIDC_CLIENT_SECRET_FILE": {},
 	"AGENTROOM_TTS_URL": {}, "AGENTROOM_TTS_API_KEY_FILE": {},
 	"AGENTROOM_TTS_MODEL": {}, "AGENTROOM_TTS_VOICES": {}, "AGENTROOM_TTS_PRONUNCIATIONS": {}, "AGENTROOM_TTS_FORMAT": {},
-	"AGENTROOM_DEV": {},
+	"AGENTROOM_WEBHOOK_ALLOWED_ORIGINS": {},
+	"AGENTROOM_DEV":                     {},
 }
 
 func Load(args []string) (Config, []string, error) {
@@ -293,6 +298,7 @@ func fromValues(v map[string]string) (Config, error) {
 		TTSVoices: ttsVoices,
 		TTSPronunciations: ttsPronunciations,
 		TTSFormat: defaultString(strings.ToLower(strings.TrimSpace(v["AGENTROOM_TTS_FORMAT"])), "mp3"),
+		WebhookAllowedOrigins: splitCSV(v["AGENTROOM_WEBHOOK_ALLOWED_ORIGINS"]),
 		Dev: dev,
 	}, nil
 }

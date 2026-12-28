@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -369,5 +370,31 @@ func TestTTSConfigParsingAndValidation(t *testing.T) {
 	}
 	if _, err := parseKeyValueCSV("agent_a=coral,agent_a=ash"); err == nil {
 		t.Fatal("expected duplicate CSV key to fail")
+	}
+}
+
+func TestWebhookOriginsAreEmptyUnlessTheHostApprovesThem(t *testing.T) {
+	directory := t.TempDir()
+	for name, content := range map[string]string{"db": "postgres://agentroom-test\n", "session": strings.Repeat("s", 32) + "\n"} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(directory, "agentroom.conf")
+	base := "AGENTROOM_DEV=true\nAGENTROOM_DATABASE_URL_FILE=" + filepath.Join(directory, "db") + "\nAGENTROOM_SESSION_SECRET_FILE=" + filepath.Join(directory, "session") + "\n"
+	for extra, want := range map[string][]string{
+		"": nil,
+		"AGENTROOM_WEBHOOK_ALLOWED_ORIGINS=http://127.0.0.1:8644, https://hooks.example.invalid\n": {"http://127.0.0.1:8644", "https://hooks.example.invalid"},
+	} {
+		if err := os.WriteFile(file, []byte(base+extra), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := Load([]string{"--config", file})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cfg.WebhookAllowedOrigins, want) {
+			t.Fatalf("origins=%v want %v", cfg.WebhookAllowedOrigins, want)
+		}
 	}
 }
