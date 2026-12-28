@@ -990,6 +990,53 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 		expectHTTPProblem(t, rawRequest(t, http.MethodGet, activityURL+"?project_id="+projectDenied, nil, nil, cookie), http.StatusForbidden, "capability_denied")
 		expectHTTPProblem(t, api(http.MethodGet, "/api/v1/portfolio/activity?project_id=missing-activity-project", nil, nil), http.StatusForbidden, "capability_denied")
 
+		overviewsURL := public.URL + "/api/v1/portfolio/overviews"
+		expectHTTPProblem(t, rawRequest(t, http.MethodGet, overviewsURL, nil, nil, nil), http.StatusUnauthorized, "authentication_required")
+		expectHTTPProblem(t, rawRequest(t, http.MethodGet, overviewsURL, nil, headers, nil), http.StatusForbidden, "service_token_scope")
+		expectHTTPProblem(t, rawRequest(t, http.MethodGet, overviewsURL+"?project_id="+projectA, nil, nil, cookie), http.StatusBadRequest, "validation_failed")
+		overviewsResp := api(http.MethodGet, "/api/v1/portfolio/overviews", nil, nil)
+		if overviewsResp.StatusCode != http.StatusOK {
+			t.Fatalf("portfolio overviews status=%d body=%s", overviewsResp.StatusCode, readBody(overviewsResp))
+		}
+		var overviewsPage struct {
+			Items map[string]struct {
+				ProjectID   string           `json:"project_id"`
+				Counts      map[string]int64 `json:"counts"`
+				EventCursor int64            `json:"event_cursor"`
+			} `json:"items"`
+		}
+		if err := json.NewDecoder(overviewsResp.Body).Decode(&overviewsPage); err != nil {
+			t.Fatal(err)
+		}
+		_ = overviewsResp.Body.Close()
+		if overviewsPage.Items[projectA].ProjectID != projectA || overviewsPage.Items[projectB].ProjectID != projectB {
+			t.Fatalf("expected authorized projects in batched overviews, got %+v", overviewsPage.Items)
+		}
+		limitedOverviewsResp := rawRequest(t, http.MethodGet, overviewsURL, nil, nil, cookie)
+		if limitedOverviewsResp.StatusCode != http.StatusOK {
+			t.Fatalf("limited portfolio overviews status=%d body=%s", limitedOverviewsResp.StatusCode, readBody(limitedOverviewsResp))
+		}
+		var limitedOverviewsPage struct {
+			Items map[string]any `json:"items"`
+		}
+		if err := json.NewDecoder(limitedOverviewsResp.Body).Decode(&limitedOverviewsPage); err != nil {
+			t.Fatal(err)
+		}
+		_ = limitedOverviewsResp.Body.Close()
+		if limitedOverviewsPage.Items == nil || len(limitedOverviewsPage.Items) != 0 {
+			t.Fatalf("expected empty overviews for event-only reader, got %+v", limitedOverviewsPage.Items)
+		}
+
+		if _, err := repository.Pool().Exec(ctx, `UPDATE project_memberships SET capabilities=ARRAY['overview:read'] WHERE project_id=$1 AND user_id='activity-reader'`, projectA); err != nil {
+			t.Fatal(err)
+		}
+		mixed := rawRequest(t, http.MethodGet, overviewsURL, nil, nil, cookie)
+		body := readBody(mixed)
+		if mixed.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &limitedOverviewsPage) != nil ||
+			len(limitedOverviewsPage.Items) != 1 || limitedOverviewsPage.Items[projectA] == nil {
+			t.Fatalf("expected only the readable membership, got %d %s", mixed.StatusCode, body)
+		}
+
 		projectsResp := mcpCall(t, mcpURL, headers, 601, "list_projects", `{}`)
 		if projectsResp.StatusCode != http.StatusOK {
 			t.Fatalf("multi list_projects status=%d body=%s", projectsResp.StatusCode, readBody(projectsResp))

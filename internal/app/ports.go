@@ -79,6 +79,10 @@ type PortfolioActivityRepository interface {
 	PortfolioEvents(ctx context.Context, actors map[string]Actor, query PortfolioActivityQuery) ([]domain.Event, map[string]string, int64, error)
 }
 
+type PortfolioOverviewsRepository interface {
+	PortfolioOverviews(ctx context.Context, actors map[string]Actor) (map[string]map[string]any, error)
+}
+
 // WorkspaceSnapshot is a complete project projection and its event watermark,
 // read from the same database snapshot. The resource arrays are always present.
 type WorkspaceSnapshot struct {

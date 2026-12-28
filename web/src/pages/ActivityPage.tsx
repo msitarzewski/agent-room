@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { api } from "../api/client";
-import type { PortfolioActivityItem, PortfolioActivityWindow, ProjectOverview } from "../api/types";
+import type { PortfolioActivityItem, PortfolioActivityWindow, ProjectOverview, StreamMessage } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { Freshness, PageHeader, RelativeTime, StatusPill } from "../components/Common";
 import { VoiceWaveform } from "../components/VoiceWaveform";
@@ -12,12 +12,13 @@ import {
   speakerName,
   VOICE_QUEUE_LIMIT,
 } from "../voice/voiceEngine";
-import { portfolioRegions, projectRegion, type PortfolioRegion } from "../workspace/data";
+import { loadPortfolio, portfolioRegions, projectRegion, type PortfolioRegion } from "../workspace/data";
 
 type ActivityBucketKind = "chat" | "evidence" | "tasks" | "escalations";
 
 const WINDOWS: PortfolioActivityWindow[] = ["24h", "7d", "30d"];
 const ACTIVITY_REFRESH_MS = 15_000;
+const STREAM_REFRESH_MS = 1_000;
 const ACTIVITY_FETCH_LIMIT = 200;
 
 interface TimeBucket {
@@ -148,30 +149,42 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
     }
     loadActivity(windowKey);
     const timer = window.setInterval(() => loadActivity(windowRef.current), ACTIVITY_REFRESH_MS);
-    const onStream = () => loadActivity(windowRef.current);
+    let streamTimer: number | undefined;
+    const onStream = (event: Event) => {
+      const detail = (event as CustomEvent<StreamMessage | undefined>).detail;
+      const frameType = detail?.type;
+      if (frameType === "heartbeat" || frameType === "stream_connected") return;
+      if (streamTimer !== undefined) return;
+      streamTimer = window.setTimeout(() => {
+        streamTimer = undefined;
+        loadActivity(windowRef.current);
+      }, STREAM_REFRESH_MS);
+    };
     window.addEventListener(STREAM_EVENT, onStream);
     return () => {
       controllerRef.current?.abort();
       window.clearInterval(timer);
+      if (streamTimer !== undefined) window.clearTimeout(streamTimer);
       window.removeEventListener(STREAM_EVENT, onStream);
     };
   }, [windowKey, projects.length, loadActivity]);
 
   useEffect(() => {
-    if (projects.length === 0) return;
+    if (projects.length === 0) {
+      setOverviews({});
+      return;
+    }
     const controller = new AbortController();
-    void Promise.allSettled(
-      projects.map(async (project) => [project.id, await api.overview(project.id, controller.signal)] as const),
-    ).then((results) => {
-      if (controller.signal.aborted) return;
-      const next: Record<string, ProjectOverview> = {};
-      for (const result of results) {
-        if (result.status === "fulfilled") {
-          next[result.value[0]] = result.value[1];
-        }
-      }
-      setOverviews(next);
-    });
+    void loadPortfolio(projects, controller.signal)
+      .then((entries) => {
+        if (controller.signal.aborted) return;
+        setOverviews(Object.fromEntries(Object.entries(entries).flatMap(([id, entry]) =>
+          entry.overview ? [[id, entry.overview]] : [],
+        )));
+      })
+      .catch(() => {
+        // Aborted or failed loads leave existing overviews intact.
+      });
     return () => controller.abort();
   }, [projects]);
 

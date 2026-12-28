@@ -269,4 +269,19 @@ describe("canonical API client contract", () => {
 
     await expect(api.speakVoice({ text: "Again" })).rejects.toMatchObject({ status: 429, message: "Too fast" });
   });
+
+  it("loads batched portfolio overviews and normalizes empty payloads", async () => {
+    const overview = { project_id: "project_alpha", counts: { task: 2 }, event_cursor: 7, generated_at: "2026-10-13T18:00:00Z" };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(response({ items: { project_alpha: overview } }))
+      .mockResolvedValueOnce(response({ items: null }));
+    vi.stubGlobal("fetch", fetch);
+
+    const first = await api.portfolioOverviews();
+    expect(first).toEqual({ items: { project_alpha: overview } });
+    expect(callAt(fetch, 0)[0]).toBe("/api/v1/portfolio/overviews");
+
+    const empty = await api.portfolioOverviews();
+    expect(empty).toEqual({ items: {} });
+  });
 });

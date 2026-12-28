@@ -932,30 +932,55 @@ func (r *Repository) Workspace(ctx context.Context, projectID string) (app.Works
 }
 
 func projectSources(ctx context.Context, tx pgx.Tx, projectID string) ([]app.WorkspaceSource, error) {
+	sources, err := projectSourcesBatch(ctx, tx, []string{projectID})
+	return sources[projectID], err
+}
+
+func (r *Repository) Overview(ctx context.Context, projectID string) (map[string]any, error) {
+	return r.OverviewForActor(ctx, projectID, app.Actor{Capabilities: map[string]struct{}{"resource:read": {}}})
+}
+
+func (r *Repository) OverviewForActor(ctx context.Context, projectID string, actor app.Actor) (map[string]any, error) {
+	overviews, err := r.PortfolioOverviews(ctx, map[string]app.Actor{projectID: actor})
+	return overviews[projectID], err
+}
+
+func projectSourcesBatch(ctx context.Context, tx pgx.Tx, projectIDs []string) (map[string][]app.WorkspaceSource, error) {
+	out := make(map[string][]app.WorkspaceSource, len(projectIDs))
+	for _, projectID := range projectIDs {
+		out[projectID] = []app.WorkspaceSource{}
+	}
+	githubIDs := make([]string, len(projectIDs))
+	for i, id := range projectIDs {
+		githubIDs[i] = domain.ObservedProjectIDForSource(id, "github")
+	}
 	rows, err := tx.Query(ctx, `WITH observed AS (
-		SELECT source_system,last_received_at,last_collected_at
-		FROM source_receipts WHERE project_id=$1
+		SELECT project_id,source_system,last_received_at,last_collected_at
+		FROM source_receipts WHERE project_id=ANY($1::text[])
 		UNION ALL
-		SELECT e.source_system,max(o.available_at),max(e.occurred_at)
+		SELECT e.project_id,e.source_system,max(o.available_at),max(e.occurred_at)
 		FROM events e JOIN event_outbox o ON o.event_id=e.id
-		WHERE e.project_id=$1 AND e.source_system IS NOT NULL
-		GROUP BY e.source_system
+		WHERE e.project_id=ANY($1::text[]) AND e.source_system IS NOT NULL
+		GROUP BY e.project_id,e.source_system
 	)
-	SELECT s.source_system,max(s.last_received_at),max(s.last_collected_at),
+	SELECT s.project_id,s.source_system,max(s.last_received_at),max(s.last_collected_at),
 		(p.document->>'source_last_successful_collection_at')::timestamptz,
 		p.document->'source_observation'
-		FROM observed s
-		LEFT JOIN resources p ON p.project_id=$1 AND p.kind='project' AND p.id=CASE WHEN s.source_system='github' THEN $2 ELSE $1 END AND p.source_system=s.source_system
-		GROUP BY s.source_system,p.document ORDER BY s.source_system`, projectID, domain.ObservedProjectIDForSource(projectID, "github"))
+	FROM observed s
+	JOIN unnest($1::text[], $2::text[]) AS ids(project_id,github_id) ON ids.project_id=s.project_id
+	LEFT JOIN resources p ON p.project_id=s.project_id AND p.kind='project' AND p.source_system=s.source_system
+		AND p.id=CASE WHEN s.source_system='github' THEN ids.github_id ELSE s.project_id END
+	GROUP BY s.project_id,s.source_system,p.document
+	ORDER BY s.project_id,s.source_system`, projectIDs, githubIDs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	sources := []app.WorkspaceSource{}
 	for rows.Next() {
+		var projectID string
 		var source app.WorkspaceSource
 		var observation json.RawMessage
-		if err := rows.Scan(&source.System, &source.LastReceivedAt, &source.LastCollectedAt, &source.LastSuccessfulCollectionAt, &observation); err != nil {
+		if err := rows.Scan(&projectID, &source.System, &source.LastReceivedAt, &source.LastCollectedAt, &source.LastSuccessfulCollectionAt, &observation); err != nil {
 			return nil, err
 		}
 		source.LastSeen = source.LastReceivedAt
@@ -968,118 +993,198 @@ func projectSources(ctx context.Context, tx pgx.Tx, projectID string) ([]app.Wor
 			source.LastCollectedAt = &project.CollectedAt
 			source.ScanStatus = &project.ScanStatus
 		}
-		sources = append(sources, source)
+		out[projectID] = append(out[projectID], source)
 	}
-	return sources, rows.Err()
+	return out, rows.Err()
 }
 
-func (r *Repository) Overview(ctx context.Context, projectID string) (map[string]any, error) {
-	return r.OverviewForActor(ctx, projectID, app.Actor{Capabilities: map[string]struct{}{"resource:read": {}}})
-}
+func (r *Repository) PortfolioOverviews(ctx context.Context, actors map[string]app.Actor) (map[string]map[string]any, error) {
+	if len(actors) == 0 {
+		return map[string]map[string]any{}, nil
+	}
+	projectIDs := make([]string, 0, len(actors))
+	for projectID := range actors {
+		projectIDs = append(projectIDs, projectID)
+	}
+	sort.Strings(projectIDs)
 
-func (r *Repository) OverviewForActor(ctx context.Context, projectID string, actor app.Actor) (map[string]any, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `SELECT kind,count(*) FROM resources WHERE project_id=$1 GROUP BY kind`, projectID)
+
+	var generatedAt time.Time
+	if err := tx.QueryRow(ctx, `SELECT transaction_timestamp()`).Scan(&generatedAt); err != nil {
+		return nil, err
+	}
+
+	countsByProject := make(map[string]map[string]int64, len(projectIDs))
+	for _, projectID := range projectIDs {
+		countsByProject[projectID] = map[string]int64{}
+	}
+	rows, err := tx.Query(ctx, `SELECT project_id,kind,count(*) FROM resources WHERE project_id=ANY($1::text[]) GROUP BY project_id,kind`, projectIDs)
 	if err != nil {
 		return nil, err
 	}
-	counts := map[string]int64{}
 	for rows.Next() {
-		var kind string
+		var projectID, kind string
 		var count int64
-		if err := rows.Scan(&kind, &count); err != nil {
+		if err := rows.Scan(&projectID, &kind, &count); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		counts[kind] = count
+		countsByProject[projectID][kind] = count
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	var cursor int64
-	var generatedAt time.Time
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(cursor),0),transaction_timestamp() FROM events WHERE project_id=$1`, projectID).Scan(&cursor, &generatedAt); err != nil {
-		return nil, err
-	}
-	sources, err := projectSources(ctx, tx, projectID)
+
+	cursorsByProject := make(map[string]int64, len(projectIDs))
+	cursorRows, err := tx.Query(ctx, `SELECT project_id,COALESCE(max(cursor),0) FROM events WHERE project_id=ANY($1::text[]) GROUP BY project_id`, projectIDs)
 	if err != nil {
 		return nil, err
 	}
-	documents := map[domain.ResourceType][]json.RawMessage{}
-	rows, err = tx.Query(ctx, `SELECT kind,document FROM resources WHERE project_id=$1 AND kind=ANY($2::text[]) ORDER BY kind,id`, projectID, []string{"task", "agent", "run", "coordination_request", "claim", "approval", "attention"})
+	for cursorRows.Next() {
+		var projectID string
+		var cursor int64
+		if err := cursorRows.Scan(&projectID, &cursor); err != nil {
+			cursorRows.Close()
+			return nil, err
+		}
+		cursorsByProject[projectID] = cursor
+	}
+	cursorRows.Close()
+	if err := cursorRows.Err(); err != nil {
+		return nil, err
+	}
+
+	sourcesByProject, err := projectSourcesBatch(ctx, tx, projectIDs)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
+
+	// Keep raw documents for one project at a time, including projects with no resources.
+	docRows, err := tx.Query(ctx, `SELECT ids.project_id,COALESCE(r.kind,''),r.document
+		FROM unnest($1::text[]) AS ids(project_id)
+		LEFT JOIN resources r ON r.project_id=ids.project_id AND r.kind=ANY($2::text[])
+		ORDER BY ids.project_id,r.kind,r.id`, projectIDs, []string{"task", "agent", "run", "coordination_request", "claim", "approval", "attention"})
+	if err != nil {
+		return nil, err
+	}
+	defer docRows.Close()
+	coordinations := make(map[string]app.CoordinationSummary, len(projectIDs))
+	names := make(map[string]map[string]string, len(projectIDs))
+	var nameProjects, nameIDs []string
+	var documents map[domain.ResourceType][]json.RawMessage
+	var current string
+	finishProject := func() error {
+		coordination, err := summarizeCoordination(documents, actors[current], generatedAt)
+		if err != nil {
+			return err
+		}
+		coordinations[current] = coordination
+		names[current] = map[string]string{}
+		for _, raw := range documents[domain.ResourceAgent] {
+			var agent domain.Agent
+			if json.Unmarshal(raw, &agent) == nil {
+				names[current][agent.ID] = agent.DisplayName
+			}
+		}
+		for _, item := range coordination.Items {
+			if item.OwnerID != "" {
+				nameProjects = append(nameProjects, current)
+				nameIDs = append(nameIDs, item.OwnerID)
+			}
+			if item.Recipient != nil && item.Recipient.Type == "human" {
+				nameProjects = append(nameProjects, current)
+				nameIDs = append(nameIDs, item.Recipient.ID)
+			}
+		}
+		return nil
+	}
+	for docRows.Next() {
+		var projectID string
 		var kind domain.ResourceType
 		var raw json.RawMessage
-		if err := rows.Scan(&kind, &raw); err != nil {
-			rows.Close()
+		if err := docRows.Scan(&projectID, &kind, &raw); err != nil {
 			return nil, err
 		}
-		documents[kind] = append(documents[kind], raw)
+		if documents == nil || current != projectID {
+			if documents != nil {
+				if err := finishProject(); err != nil {
+					return nil, err
+				}
+			}
+			current = projectID
+			documents = map[domain.ResourceType][]json.RawMessage{}
+		}
+		if kind != "" {
+			documents[kind] = append(documents[kind], raw)
+		}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	if err := docRows.Err(); err != nil {
 		return nil, err
 	}
-	coordination, err := summarizeCoordination(documents, actor, generatedAt)
-	if err != nil {
-		return nil, err
-	}
-	names := map[string]string{}
-	for _, raw := range documents[domain.ResourceAgent] {
-		var agent domain.Agent
-		if json.Unmarshal(raw, &agent) == nil {
-			names[agent.ID] = agent.DisplayName
+	if documents != nil {
+		if err := finishProject(); err != nil {
+			return nil, err
 		}
 	}
-	ids := []string{}
-	for _, item := range coordination.Items {
-		if item.OwnerID != "" {
-			ids = append(ids, item.OwnerID)
-		}
-		if item.Recipient != nil {
-			ids = append(ids, item.Recipient.ID)
-		}
-	}
-	if len(ids) > 0 {
-		people, err := tx.Query(ctx, `SELECT id,display_name FROM user_accounts WHERE id=ANY($1::text[]) AND NOT disabled`, ids)
+
+	if len(nameIDs) > 0 {
+		people, err := tx.Query(ctx, `SELECT DISTINCT ids.project_id,u.id,u.display_name
+			FROM unnest($1::text[], $2::text[]) AS ids(project_id,user_id)
+			JOIN user_accounts u ON u.id=ids.user_id AND NOT u.disabled
+			WHERE 'project:all'=ANY(u.capabilities) OR EXISTS (
+				SELECT 1 FROM project_memberships m WHERE m.project_id=ids.project_id AND m.user_id=u.id
+			)`, nameProjects, nameIDs)
 		if err != nil {
 			return nil, err
 		}
+		defer people.Close()
 		for people.Next() {
-			var id, name string
-			if err := people.Scan(&id, &name); err != nil {
-				people.Close()
+			var projectID, id, name string
+			if err := people.Scan(&projectID, &id, &name); err != nil {
 				return nil, err
 			}
-			names[id] = name
+			names[projectID][id] = name
 		}
-		people.Close()
 		if err := people.Err(); err != nil {
 			return nil, err
 		}
 	}
-	for i := range coordination.Items {
-		item := &coordination.Items[i]
-		item.OwnerName = boundedCoordinationText(names[item.OwnerID], 256)
-		if item.Recipient != nil {
-			item.RecipientName = boundedCoordinationText(names[item.Recipient.ID], 256)
-		}
-	}
-	if !actor.Can("resource:read") {
-		delete(counts, "coordination_request")
-	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return map[string]any{"project_id": projectID, "counts": counts, "event_cursor": cursor, "generated_at": generatedAt, "sources": sources, "coordination": coordination}, nil
+
+	out := make(map[string]map[string]any, len(projectIDs))
+	for _, projectID := range projectIDs {
+		actor := actors[projectID]
+		counts := countsByProject[projectID]
+		if !actor.Can("resource:read") {
+			delete(counts, "coordination_request")
+		}
+		coordination := coordinations[projectID]
+		for i := range coordination.Items {
+			item := &coordination.Items[i]
+			item.OwnerName = boundedCoordinationText(names[projectID][item.OwnerID], 256)
+			if item.Recipient != nil {
+				item.RecipientName = boundedCoordinationText(names[projectID][item.Recipient.ID], 256)
+			}
+		}
+		out[projectID] = map[string]any{
+			"project_id":   projectID,
+			"counts":       counts,
+			"event_cursor": cursorsByProject[projectID],
+			"generated_at": generatedAt,
+			"sources":      sourcesByProject[projectID],
+			"coordination": coordination,
+		}
+	}
+	return out, nil
 }
 
 // Recipient registration is checked against canonical project membership or

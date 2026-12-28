@@ -42,6 +42,10 @@ export interface PortfolioActivityPage {
   since?: string;
 }
 
+export interface PortfolioOverviewPage {
+  items: Record<string, ProjectOverview>;
+}
+
 export interface SessionEnvelope {
   user: {
     id: Identifier;

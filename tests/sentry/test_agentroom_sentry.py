@@ -206,6 +206,60 @@ class CollectorTest(unittest.TestCase):
             connector.Collector(dataclasses.replace(self.config, instance_id="another"), self.state, self.reader)
         self.assertEqual(connector.read_status(self.config)["pending"], 0)
 
+    def test_moved_checkout_preserves_external_id_and_reports_current_path(self):
+        old = self.root / "previous"
+        path = self.root / "config.toml"
+        path.write_text(f"""[connector]
+sentry_checkout = "{self.config.sentry_checkout}"
+state_dir = "{self.config.state_dir}"
+instance_id = "fixture-instance"
+ingest_url = "http://127.0.0.1:8082/api/v1/ingest"
+[[projects]]
+path = "{self.project}"
+original_path = "{old}"
+project_id = "project-test"
+token_file = "{self.token}"
+""")
+        config = connector.load_config(path)
+        connector.Collector(config, self.state, self.reader, self.sender).collect(self.now)
+        event = json.loads(self.queue()[0]["body"])
+        self.assertEqual(event["payload"]["external_id"], f"fixture-instance:{old}")
+        self.assertEqual(event["payload"]["path"], str(self.project))
+        self.assertEqual(event["payload"]["scan_status"], "complete")
+        self.state.close()
+        self.state = connector.State(config.state_dir)
+        connector.Collector(config, self.state, self.reader)
+        with self.assertRaisesRegex(connector.ConnectorError, "source identity changed"):
+            connector.Collector(self.config, self.state, self.reader)
+        with self.assertRaisesRegex(connector.ConnectorError, "source identity changed"):
+            other = connector.ProjectMapping(self.root / "other", "other", self.token, old)
+            connector.Collector(dataclasses.replace(config, projects=(other,)), self.state, self.reader)
+        original = path.read_text()
+        path.write_text(original + f"""[[projects]]
+path = "{old}"
+project_id = "another"
+token_file = "{self.token}"
+""")
+        with self.assertRaisesRegex(connector.ConnectorError, "source identities must be unique"):
+            connector.load_config(path)
+        path.write_text(original.replace(str(old), "relative"))
+        with self.assertRaisesRegex(connector.ConnectorError, "absolute path"):
+            connector.load_config(path)
+
+    def test_migration_can_recover_the_original_identity_after_an_unsuccessful_publish(self):
+        self.collector.collect(self.now)
+        moved = self.root / "moved"
+        with self.state.db:
+            self.state.db.execute("UPDATE project_bindings SET path=? WHERE project_id=?", (str(moved), self.mapping.project_id))
+            # A legacy collector enqueued a report using the new path before the daemon rejected it.
+            payload = {"external_id": f"fixture-instance:{moved}", "path": str(moved)}
+            self.state.enqueue(self.config, self.mapping, "project.observed", payload, self.now + 1, False)
+        mapping = dataclasses.replace(self.mapping, path=moved, original_path=self.project)
+        migrated = dataclasses.replace(self.config, projects=(mapping,))
+        connector.Collector(migrated, self.state, self.reader)
+        with self.assertRaisesRegex(connector.ConnectorError, "source identity changed"):
+            connector.Collector(dataclasses.replace(migrated, projects=(dataclasses.replace(mapping, original_path=None),)), self.state, self.reader)
+
     def test_project_to_resolved_path_binding_cannot_change_across_restart(self):
         self.state.close()
         self.state = connector.State(self.config.state_dir)

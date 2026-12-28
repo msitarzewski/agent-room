@@ -1253,6 +1253,18 @@ func (r *portfolioMemoryRepository) PortfolioEvents(_ context.Context, actors ma
 	return r.events, r.names, r.nextCursor, nil
 }
 
+func (r *portfolioMemoryRepository) PortfolioOverviews(_ context.Context, actors map[string]Actor) (map[string]map[string]any, error) {
+	r.lastActors = actors
+	if r.err != nil {
+		return nil, r.err
+	}
+	out := make(map[string]map[string]any, len(actors))
+	for projectID := range actors {
+		out[projectID] = map[string]any{"project_id": projectID, "counts": map[string]int64{"task": 1}}
+	}
+	return out, nil
+}
+
 func TestPortfolioActivity(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
@@ -1315,6 +1327,43 @@ func TestPortfolioActivity(t *testing.T) {
 
 	repo.err = errors.New("boom")
 	if _, err := service.PortfolioActivity(ctx, map[string]Actor{"p1": actor("u1", "event:read")}, PortfolioActivityQuery{}); err == nil {
+		t.Fatal("expected repo error propagation")
+	}
+}
+
+func TestPortfolioOverviews(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	plain := NewService(newMemoryRepository(), nil)
+	empty, err := plain.PortfolioOverviews(ctx, map[string]Actor{"p1": actor("u1", "event:read")})
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("expected empty overviews for unreadable projects, got %+v err=%v", empty, err)
+	}
+	fallback, err := plain.PortfolioOverviews(ctx, map[string]Actor{
+		"p1":     actor("u1", "overview:read"),
+		"denied": actor("u1", "event:read"),
+	})
+	if err != nil || len(fallback) != 1 || fallback["p1"] == nil {
+		t.Fatalf("fallback PortfolioOverviews failed: %+v err=%v", fallback, err)
+	}
+
+	repo := &portfolioMemoryRepository{memoryRepository: newMemoryRepository()}
+	service := NewService(repo, nil)
+	batched, err := service.PortfolioOverviews(ctx, map[string]Actor{
+		"p1":     actor("u1", "overview:read"),
+		"p2":     actor("u1", "resource:read"),
+		"denied": actor("u1", "event:read"),
+	})
+	if err != nil {
+		t.Fatalf("PortfolioOverviews failed: %v", err)
+	}
+	if len(repo.lastActors) != 2 || len(batched) != 2 || batched["p1"]["project_id"] != "p1" || batched["p2"]["project_id"] != "p2" {
+		t.Fatalf("unexpected batched overviews: actors=%d result=%+v", len(repo.lastActors), batched)
+	}
+
+	repo.err = errors.New("boom")
+	if _, err := service.PortfolioOverviews(ctx, map[string]Actor{"p1": actor("u1", "overview:read")}); err == nil {
 		t.Fatal("expected repo error propagation")
 	}
 }

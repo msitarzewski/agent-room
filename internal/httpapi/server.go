@@ -108,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.HandleFunc("GET /api/v1/projects", s.projects)
 	mux.HandleFunc("GET /api/v1/portfolio/activity", s.portfolioActivity)
+	mux.HandleFunc("GET /api/v1/portfolio/overviews", s.portfolioOverviews)
 	mux.HandleFunc("GET /api/v1/overview", s.overview)
 	mux.HandleFunc("GET /api/v1/workspace", s.workspace)
 	mux.HandleFunc("GET /api/v1/brief", s.brief)
@@ -400,14 +401,32 @@ func (s *Server) portfolioActivity(w http.ResponseWriter, r *http.Request) {
 		}
 		query.Limit = limit
 	}
-	user := currentSession(r).User
-	projects, err := s.auth.Projects(r.Context(), user)
+	projectID := params.Get("project_id")
+	actors, err := s.portfolioActors(r, projectID)
 	if err != nil {
 		writeProblem(w, err)
 		return
 	}
+	if projectID != "" && len(actors) == 0 {
+		writeProblem(w, app.ErrDenied)
+		return
+	}
+	page, err := s.service.PortfolioActivity(r.Context(), actors, query)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *Server) portfolioActors(r *http.Request, projectID string) (map[string]app.Actor, error) {
+	user := currentSession(r).User
+	projects, err := s.auth.Projects(r.Context(), user)
+	if err != nil {
+		return nil, err
+	}
 	actors := make(map[string]app.Actor, len(projects))
-	projectID := params.Get("project_id")
+
 	for _, project := range projects {
 		id, _ := project["id"].(string)
 		if projectID != "" && id != projectID {
@@ -420,16 +439,25 @@ func (s *Server) portfolioActivity(w http.ResponseWriter, r *http.Request) {
 		}
 		actors[id] = app.Actor{Human: true, ID: user.ID, Capabilities: capSet}
 	}
-	if projectID != "" && len(actors) == 0 {
-		writeProblem(w, app.ErrDenied)
+	return actors, nil
+}
+
+func (s *Server) portfolioOverviews(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("project_id") {
+		writeProblem(w, app.Invalid("use /overview for a single project"))
 		return
 	}
-	page, err := s.service.PortfolioActivity(r.Context(), actors, query)
+	actors, err := s.portfolioActors(r, "")
 	if err != nil {
 		writeProblem(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	items, err := s.service.PortfolioOverviews(r.Context(), actors)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (s *Server) list(kind domain.ResourceType) http.Handler {

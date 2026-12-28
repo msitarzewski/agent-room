@@ -162,7 +162,7 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
       controller.abort();
       controller = new AbortController();
       const request = controller;
-      void loadPortfolio(targets, request.signal).then((next) => {
+      void loadPortfolio(targets, request.signal, activeMode).then((next) => {
         if (!request.signal.aborted) {
           setDirectory((previous) => (isPortfolio ? next : { ...previous, ...next }));
           setDirectoryError(null);
@@ -181,7 +181,7 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
       activityControllerRef.current?.abort();
       window.clearInterval(interval);
     };
-  }, [isPortfolio, projects, focusedProject, loadActivity]);
+  }, [activeMode, isPortfolio, projects, focusedProject, loadActivity]);
 
   useEffect(() => {
     activityWindowRef.current = activityWindow;

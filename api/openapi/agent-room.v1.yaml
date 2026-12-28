@@ -117,6 +117,20 @@ paths:
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
+  /portfolio/overviews:
+    get:
+      operationId: listPortfolioOverviews
+      summary: Get summaries for all projects with overview or resource read access
+      description: Returns an empty map if no projects are readable. Use /overview for a single project. Per-project coordination visibility applies.
+      tags: [Coordination]
+      responses:
+        "200":
+          description: Map of authorized project IDs to their current overview summaries
+          content: {application/json: {schema: {$ref: "#/components/schemas/PortfolioOverviewPage"}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
   /voice/config:
     get:
       operationId: getVoiceConfig
@@ -1215,6 +1229,13 @@ components:
         coordination: {$ref: "#/components/schemas/CoordinationSummary"}
         event_cursor: {type: integer, format: int64, minimum: 0}
         generated_at: {type: string, format: date-time}
+    PortfolioOverviewPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/ProjectOverview"}
     BriefAcknowledgement:
       type: object
       required: [reviewed_cursor, replayed]

@@ -39,6 +39,12 @@ class ProjectMapping:
     path: Path
     project_id: str
     token_file: Path
+    # After an explicit binding migration, preserve the original external ID.
+    # This legacy path is only an identifier. Never resolve or scan it.
+    original_path: Path | None = None
+
+    def external_id(self, instance_id: str) -> str:
+        return instance_id + ":" + str(self.original_path or self.path)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -63,6 +69,7 @@ def load_config(path: Path) -> Config:
     projects = tuple(ProjectMapping(
         Path(item["path"]).expanduser().resolve(), item["project_id"],
         Path(item["token_file"]).expanduser().absolute(),
+        Path(item["original_path"]) if "original_path" in item else None,
     ) for item in raw.get("projects", []))
     config = Config(
         checkout, Path(settings.get("sentry_config", checkout / "sentry.toml")).expanduser().resolve(),
@@ -73,6 +80,10 @@ def load_config(path: Path) -> Config:
         float(settings.get("project_heartbeat_seconds", 600)),
     )
     validate_ingest_url(config.ingest_url)
+    if any(p.original_path is not None and not p.original_path.is_absolute() for p in projects):
+        raise ConnectorError("original_path must be an absolute path")
+    if len({p.original_path or p.path for p in projects}) != len(projects):
+        raise ConnectorError("project source identities must be unique")
     if not config.instance_id or len(config.instance_id) > 128 or not projects:
         raise ConnectorError("instance_id and explicit project mappings are required")
     if len({item.path for item in projects}) != len(projects) or len({item.project_id for item in projects}) != len(projects):
@@ -150,7 +161,22 @@ class Collector(Delivery):
         self.config, self.state, self.reader, self.sender = config, state, reader, sender or publish
         with state.db:
             state.bind_source(config.instance_id, "sentry")
+            # The checkout binding can be migrated, but the published identity must stay stable.
+            # A failed publish after a move may also have recorded the new path locally.
+            identities: dict[str, set[str]] = {}
+            owners: dict[str, set[str]] = {}
+            for project_id, identity in state.db.execute(
+                "SELECT project_id,external_id FROM observations WHERE external_id GLOB 'project.observed:*'"
+            ):
+                identities.setdefault(project_id, set()).add(identity)
+                owners.setdefault(identity, set()).add(project_id)
             for mapping in config.projects:
+                identity = "project.observed:" + mapping.external_id(config.instance_id)
+                previous = identities.get(mapping.project_id, set())
+                if ((previous and identity not in previous)
+                        or (len(previous) > 1 and mapping.original_path is None)
+                        or owners.get(identity, set()) - {mapping.project_id}):
+                    raise ConnectorError("project source identity changed; preserve the original_path from the first observation")
                 bindings = state.db.execute("SELECT project_id,path FROM project_bindings WHERE project_id=? OR path=?", (mapping.project_id, str(mapping.path))).fetchall()
                 if any(row["project_id"] != mapping.project_id or row["path"] != str(mapping.path) for row in bindings):
                     raise ConnectorError("project identity binding changed; an explicit state migration is required")
@@ -174,7 +200,7 @@ class Collector(Delivery):
                 report = scan["projects"].get(str(mapping.path))
                 if report is None:
                     report = {"name": mapping.path.name, "status": "Unknown", "reason": "Configured project was not readable in this scan", "scan_status": "unreadable", "items": [], "kept": [], "scan_error": "Project is unreadable or no longer discovered; previous records retained"}
-                payload = {"external_id": self.config.instance_id + ":" + str(mapping.path), "name": report["name"], "path": str(mapping.path), "status": report["status"], "reason": report["reason"],
+                payload = {"external_id": mapping.external_id(self.config.instance_id), "name": report["name"], "path": str(mapping.path), "status": report["status"], "reason": report["reason"],
                            "collected_at": timestamp(now), "scan_status": report["scan_status"], "task_count": len(report["items"])}
                 if report["scan_error"]:
                     payload["scan_error"] = report["scan_error"]

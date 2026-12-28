@@ -17,5 +17,8 @@ max_batch_bytes = 524288
 # The publisher never creates projects or grants permissions.
 [[projects]]
 path = "/path/to/project"
+# For an explicitly migrated checkout only, keep the absolute path from the
+# first accepted observation as its identity. Only path is scanned.
+# original_path = "/previous/path/to/project"
 project_id = "operator-provisioned-project-id"
 token_file = "/path/to/private/agentroom/source-token"
