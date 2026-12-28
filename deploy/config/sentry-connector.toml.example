@@ -17,8 +17,13 @@ max_batch_bytes = 524288
 # The publisher never creates projects or grants permissions.
 [[projects]]
 path = "/path/to/project"
-# For an explicitly migrated checkout only, keep the absolute path from the
-# first accepted observation as its identity. Only path is scanned.
+# Moving a checkout? Stop watch, back up state_dir, change path, and keep
+# original_path set to the absolute path from the first accepted observation.
+# Run `agentroom_sentry.py --config <config> migrate`, then restart watch.
+# This updates the local binding and retries tasks rejected with the wrong
+# project identity. Only path is scanned.
 # original_path = "/previous/path/to/project"
+# If that exact old path is now a symlink to a different location, set:
+# original_path_is_literal = true
 project_id = "operator-provisioned-project-id"
 token_file = "/path/to/private/agentroom/source-token"

@@ -1396,6 +1396,94 @@ describe("Agent Room application", () => {
     }
   });
 
+  it("keeps portfolio summaries through a 503 but clears missing and denied entries", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const batch = vi.spyOn(api, "portfolioOverviews");
+      await renderPath("/portfolio");
+      const summary = /Agent Room.*1 tasks/;
+      await screen.findByRole("button", { name: summary });
+      batch.mockRejectedValueOnce(new ApiError({ status: 503, title: "Unavailable" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByRole("button", { name: summary })).toBeInTheDocument();
+      expect(screen.getByText(/Showing previous results/)).toBeInTheDocument();
+      batch.mockResolvedValueOnce({ items: {} });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByText("Summary unavailable")).toBeInTheDocument();
+      expect(screen.queryByText(/Showing previous results/)).not.toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByRole("button", { name: summary })).toBeInTheDocument();
+      batch.mockRejectedValueOnce(new ApiError({ status: 403, title: "Denied" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByText("Summary access restricted")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers Activity coverage after a 429 and retains it during a failed refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const batch = vi.spyOn(api, "portfolioOverviews")
+        .mockRejectedValueOnce(new ApiError({ status: 429, title: "Rate limited" }))
+        .mockResolvedValueOnce({ items: { project_alpha: {
+          project_id: "project_alpha", counts: { task: 1 }, event_cursor: 42, generated_at: semanticEvent.occurred_at,
+          coordination: {
+            complete: true, truncated: false, items: [],
+            counts: { running_work: 1, agent_presence: 0, unfinished_tasks: 1, blocked_tasks: 0, canonical_blocked_tasks: 0, source_blocked_tasks: 0, requests: 0, reviews: 0, human_escalations: 0, human_approvals: 0 },
+          },
+        } } })
+        .mockRejectedValueOnce(new ApiError({ status: 503, title: "Unavailable" }))
+        .mockRejectedValueOnce(new ApiError({ status: 403, title: "Forbidden" }));
+      await renderPath("/activity");
+      await screen.findByText(/Retrying in one minute/);
+      await act(async () => { await vi.advanceTimersByTimeAsync(55_000); });
+      expect(batch).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(screen.getByRole("img", { name: /1 active, 0 quiet, 0 unknown/ })).toBeInTheDocument();
+      expect(screen.queryByText(/Retrying in one minute/)).not.toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByRole("img", { name: /1 active, 0 quiet, 0 unknown/ })).toBeInTheDocument();
+      expect(screen.getByText(/Retrying in one minute/)).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(batch).toHaveBeenCalledTimes(4);
+      expect(screen.getByRole("img", { name: /0 active, 0 quiet, 1 unknown/ })).toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("finishes a slow Activity load and coalesces bursts into one follow-up", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let finish!: () => void;
+      const slow = new Promise<void>((resolve) => { finish = resolve; });
+      const feed = vi.spyOn(api, "portfolioActivity").mockImplementationOnce(async () => {
+        await slow;
+        return { items: [] };
+      });
+      await renderPath("/activity");
+      await screen.findByRole("heading", { name: "Activity dashboard" });
+      const signal = feed.mock.calls[0]![2]!;
+      for (let i = 0; i < 6; i++) {
+        window.dispatchEvent(new CustomEvent(STREAM_EVENT, { detail: { type: "task.updated" } }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      }
+      expect(signal.aborted).toBe(false);
+      expect(feed).toHaveBeenCalledTimes(1);
+      await act(async () => { finish(); await slow; });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(feed).toHaveBeenCalledTimes(2);
+      cleanup();
+      expect(feed.mock.calls[1]![2]!.aborted).toBe(true);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it("ignores stream lifecycle noise and refreshes during sustained activity", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

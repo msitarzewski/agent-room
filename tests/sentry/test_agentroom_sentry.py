@@ -245,20 +245,141 @@ token_file = "{self.token}"
         path.write_text(original.replace(str(old), "relative"))
         with self.assertRaisesRegex(connector.ConnectorError, "absolute path"):
             connector.load_config(path)
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        path.write_text(original.replace(str(old), f"{alias}//missing/../previous"))
+        self.assertEqual(connector.load_config(path).projects[0].original_path, old)
+        old.symlink_to(self.project, target_is_directory=True)
+        path.write_text(original + "original_path_is_literal = true\n")
+        self.assertEqual(connector.load_config(path).projects[0].original_path, old)
 
-    def test_migration_can_recover_the_original_identity_after_an_unsuccessful_publish(self):
+    def test_explicit_migration_changes_only_the_checkout_binding(self):
         self.collector.collect(self.now)
+        self.collector.deliver(self.now)
         moved = self.root / "moved"
-        with self.state.db:
-            self.state.db.execute("UPDATE project_bindings SET path=? WHERE project_id=?", (str(moved), self.mapping.project_id))
-            # A legacy collector enqueued a report using the new path before the daemon rejected it.
-            payload = {"external_id": f"fixture-instance:{moved}", "path": str(moved)}
-            self.state.enqueue(self.config, self.mapping, "project.observed", payload, self.now + 1, False)
         mapping = dataclasses.replace(self.mapping, path=moved, original_path=self.project)
         migrated = dataclasses.replace(self.config, projects=(mapping,))
-        connector.Collector(migrated, self.state, self.reader)
+        with self.assertRaisesRegex(connector.ConnectorError, "explicit state migration"):
+            connector.Collector(migrated, self.state, self.reader)
+        with patch.object(sys, "argv", ["connector", "--config", "fixture", "migrate"]), patch.object(connector, "load_config", return_value=migrated):
+            self.assertEqual(connector.main(), 0)
+        self.scan["projects"] = {str(moved): report()}
+        connector.Collector(migrated, self.state, self.reader).collect(self.now + 1)
+        self.assertEqual(len(self.queue()), 1)
+        payload = json.loads(self.queue()[0]["body"])["payload"]
+        self.assertEqual(payload["path"], str(moved))
+        self.assertEqual(payload["external_id"], f"fixture-instance:{self.project}")
+        wrong = dataclasses.replace(mapping, original_path=self.root / "unrelated")
         with self.assertRaisesRegex(connector.ConnectorError, "source identity changed"):
-            connector.Collector(dataclasses.replace(migrated, projects=(dataclasses.replace(mapping, original_path=None),)), self.state, self.reader)
+            connector.Collector.bind_projects(dataclasses.replace(migrated, projects=(wrong,)), self.state, migrate=True)
+
+    def test_explicit_migration_can_recover_a_rejected_first_scan_in_fresh_state(self):
+        self.collector.collect(self.now)
+        self.sender.return_value = "http_400"
+        self.collector.deliver(self.now)
+        self.assertEqual(self.state.status()["quarantined"], 2)
+        old = self.root / "previous"
+        mapping = dataclasses.replace(self.mapping, original_path=old)
+        migrated = dataclasses.replace(self.config, projects=(mapping,))
+        with self.assertRaisesRegex(connector.ConnectorError, "source identity changed"):
+            connector.Collector(migrated, self.state, self.reader)
+        connector.Collector.bind_projects(migrated, self.state, migrate=True)
+        self.sender.return_value = None
+        recovered = connector.Collector(migrated, self.state, self.reader, self.sender)
+        recovered.collect(self.now + 1)
+        recovered.deliver(self.now + 1)
+        events = json.loads(self.sender.call_args.args[2])["events"]
+        self.assertEqual([event["type"] for event in events], ["task.observed", "project.observed"])
+        self.assertEqual(events[1]["payload"]["external_id"], f"fixture-instance:{old}")
+        self.assertEqual(self.queue(), [])
+
+    def test_migration_delivers_tasks_from_a_rejected_legacy_batch(self):
+        self._verify_migration_delivery(rejected=True)
+
+    def test_migration_delivers_tasks_from_a_pending_legacy_batch(self):
+        self._verify_migration_delivery(rejected=False)
+
+    def test_migration_cannot_select_a_rejected_identity_over_an_acknowledged_one(self):
+        self.collector.collect(self.now)
+        self.collector.deliver(self.now)
+        moved = self.root / "moved"
+        self.project.rename(moved)
+        self.project.symlink_to(moved, target_is_directory=True)
+        with self.state.db:
+            payload = {"external_id": f"fixture-instance:{moved}"}
+            self.state.enqueue(self.config, self.mapping, "project.observed", payload, self.now + 1, False)
+        self.sender.return_value = "http_400"
+        self.collector.deliver(self.now + 1)
+        rejected = self.queue()
+        mapping = dataclasses.replace(self.mapping, path=moved, original_path=self.project.resolve())
+        with self.assertRaisesRegex(connector.ConnectorError, "acknowledged project identity"):
+            connector.Collector.bind_projects(dataclasses.replace(self.config, projects=(mapping,)), self.state, migrate=True)
+        self.assertEqual(self.queue(), rejected)
+        self.assertEqual(self.state.db.execute("SELECT path FROM project_bindings").fetchone()[0], str(self.project))
+        corrected = dataclasses.replace(mapping, original_path=self.project)
+        connector.Collector.bind_projects(dataclasses.replace(self.config, projects=(corrected,)), self.state, migrate=True)
+        self.assertEqual(self.queue(), [])
+
+    def test_migration_leaves_an_unrelated_rejected_task_in_quarantine(self):
+        self.collector.collect(self.now)
+        self.collector.deliver(self.now)
+        self.scan["projects"][str(self.project)] = report([task(ident="unrelated")])
+        self.sender.return_value = "http_400"
+        self.collector.collect(self.now + 1)
+        self.collector.deliver(self.now + 1)
+        unrelated = self.queue()
+        self.assertEqual(len(unrelated), 1)
+        with self.state.db:
+            payload = {"external_id": f"fixture-instance:{self.root / 'wrong'}"}
+            self.state.enqueue(self.config, self.mapping, "project.observed", payload, self.now + 2, False)
+        self.collector.deliver(self.now + 2)
+        self.assertEqual(self.state.status()["quarantined"], 2)
+        mapping = dataclasses.replace(self.mapping, original_path=self.project)
+        connector.Collector(dataclasses.replace(self.config, projects=(mapping,)), self.state, self.reader)
+        self.assertEqual(self.queue(), unrelated)
+
+    def _verify_migration_delivery(self, rejected):
+        delivered = []
+
+        def accept_original_identity(config, mapping, body):
+            events = json.loads(body)["events"]
+            for event in events:
+                if event["type"] == "project.observed" and event["payload"]["external_id"] != f"fixture-instance:{self.project}":
+                    return "http_400"
+            delivered.extend(events)
+
+        self.sender.side_effect = accept_original_identity
+        self.collector.collect(self.now)
+        self.collector.deliver(self.now)
+        self.assertEqual(len(delivered), 2)
+        delivered.clear()
+        moved = self.root / "moved"
+        legacy = dataclasses.replace(self.mapping, path=moved)
+        # The old collector allowed a manually migrated checkout to publish a new identity.
+        with self.state.db:
+            self.state.db.execute("UPDATE project_bindings SET path=? WHERE project_id=?", (str(moved), self.mapping.project_id))
+        self.collector.config = dataclasses.replace(self.config, projects=(legacy,))
+        self.scan["projects"] = {str(moved): report([task(status="Done"), task(ident="second")])}
+        self.collector.collect(self.now + 1)
+        tasks = [json.loads(row["body"]) for row in self.queue()[1:]]
+        self.assertEqual(len(tasks), 2)
+        if rejected:
+            self.collector.deliver(self.now + 1)
+            self.assertEqual(self.state.status()["quarantined"], 3)
+        mapping = dataclasses.replace(legacy, original_path=self.project)
+        migrated = dataclasses.replace(self.config, projects=(mapping,))
+        recovered = connector.Collector(migrated, self.state, self.reader, self.sender)
+        self.scan["projects"][str(moved)] = report([task(status="Done")])
+        recovered.collect(self.now + 2)
+        recovered.deliver(self.now + 2)
+        self.assertEqual([event for event in delivered if event["type"] == "task.observed"], tasks)
+        self.assertEqual([event["payload"]["path"] for event in delivered if event["type"] == "project.observed"], [str(moved)])
+        self.assertEqual(self.queue(), [])
+        self.assertIsNone(self.state.status()["projects"][0]["delivery_error"])
+        connector.Collector(migrated, self.state, self.reader).collect(self.now + 3)
+        self.assertEqual(self.queue(), [])
+        with self.assertRaisesRegex(connector.ConnectorError, "source identity changed"):
+            connector.Collector(self.collector.config, self.state, self.reader)
 
     def test_project_to_resolved_path_binding_cannot_change_across_restart(self):
         self.state.close()

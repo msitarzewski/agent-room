@@ -1429,6 +1429,56 @@ func TestRepositoryCommandEventProjectionRoundTrip(t *testing.T) {
 		}
 	})
 
+	t.Run("portfolio overviews omit only the project with malformed data", func(t *testing.T) {
+		const first, last = "overview-a", "overview-z"
+		cursors := map[string]int64{}
+		for _, id := range []string{first, last} {
+			if _, err := repo.EnsureProject(ctx, id, id); err != nil {
+				t.Fatal(err)
+			}
+			result, err := service.Create(ctx, actor, domain.ResourceTask, id, "create-"+id, task, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cursors[id] = result.Event.Cursor
+		}
+		for _, tc := range []struct{ id, kind, document string }{
+			{"overview-b", "task", `{"title":42}`},
+			{"overview-c", "project", `{"source_observation":{"task_count":"bad"}}`},
+			{"overview-d", "project", `{"source_last_successful_collection_at":"bad"}`},
+		} {
+			if _, err := repo.EnsureProject(ctx, tc.id, tc.id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.Pool().Exec(ctx, `INSERT INTO resources(project_id,kind,id,version,document,created_at,updated_at,source_system)
+				VALUES($1,$2,$1,1,$3,now(),now(),'sentry')`, tc.id, tc.kind, tc.document); err != nil {
+				t.Fatal(err)
+			}
+			if tc.kind == "project" {
+				// The second source must not bring a failed project back into the batch.
+				if _, err := repo.Pool().Exec(ctx, `INSERT INTO source_receipts(project_id,source_system,last_received_at,last_collected_at)
+					VALUES($1,'sentry',now(),now()),($1,'worker',now(),now())`, tc.id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := repo.Workspace(ctx, tc.id); err == nil {
+					t.Fatalf("workspace silently omitted unreadable sources for %s", tc.id)
+				}
+			}
+			batch, err := service.PortfolioOverviews(ctx, map[string]app.Actor{first: actor, tc.id: actor, last: actor})
+			if err != nil || len(batch) != 2 || batch[tc.id] != nil {
+				t.Fatalf("expected only %s omitted, batch=%+v err=%v", tc.id, batch, err)
+			}
+			for id, cursor := range cursors {
+				if batch[id]["event_cursor"] != cursor || batch[id]["counts"].(map[string]int64)["task"] != 1 {
+					t.Fatalf("incorrect overview for %s: %+v", id, batch[id])
+				}
+			}
+			if _, err := service.Overview(ctx, actor, tc.id); err == nil {
+				t.Fatalf("single overview silently ignored malformed data for %s", tc.id)
+			}
+		}
+	})
+
 	t.Run("portfolio activity excludes heartbeats, respects coordination visibility, and paginates", func(t *testing.T) {
 		p1, p2 := "portfolio-act-1", "portfolio-act-2"
 		if _, err := repo.EnsureProject(ctx, p1, "Portfolio One"); err != nil {

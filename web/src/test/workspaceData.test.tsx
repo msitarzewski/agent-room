@@ -4,7 +4,7 @@ import { api, ApiError } from "../api/client";
 import type { Approval, CoordinationSummary, Page, Project, ProjectOverview, StreamMessage, Task, WorkspaceSnapshot } from "../api/types";
 import { loadAllPages, useCollection } from "../hooks/useCollection";
 import { STREAM_EVENT, STREAM_REFRESH_DELAY, StreamProvider, useStream } from "../stream/StreamContext";
-import { loadPortfolio, loadWorkspace, portfolioSignals, projectRegion, sourceCoverageCurrent, SOURCE_CURRENT_WINDOW_MS, taskWaveId, waveRollups } from "../workspace/data";
+import { loadPortfolio, loadWorkspace, mergePortfolio, portfolioSignals, projectRegion, sourceCoverageCurrent, SOURCE_CURRENT_WINDOW_MS, taskWaveId, waveRollups } from "../workspace/data";
 import { useWorkspace } from "../workspace/useWorkspace";
 import { approval, authenticatedSession, task } from "./fixtures";
 
@@ -341,6 +341,27 @@ describe("authorized portfolio summaries", () => {
     expect(single).not.toHaveBeenCalled();
     expect(result.project_0).toMatchObject({ state: "error", overview: null, error: "Slow down" });
     expect(result.project_1).toMatchObject({ state: "error", overview: null, error: "Slow down" });
+  });
+
+  it("reuses only still-authorized summaries when individual fallback requests fail", async () => {
+    const signal = new AbortController().signal;
+    vi.spyOn(api, "portfolioOverviews")
+      .mockResolvedValueOnce({ items: Object.fromEntries(projects.map(({ id }) => [id, overview(id)])) })
+      .mockRejectedValueOnce(new ApiError({ title: "Missing", status: 404 }));
+    const prior = await loadPortfolio(projects, signal);
+    vi.spyOn(api, "overview")
+      .mockRejectedValueOnce(new ApiError({ title: "Unavailable", status: 503 }))
+      .mockRejectedValueOnce(new ApiError({ title: "Rate limited", status: 429 }))
+      .mockRejectedValueOnce(new ApiError({ title: "Denied", status: 403 }))
+      .mockResolvedValueOnce(overview("wrong"));
+    const reduced = { ...projects[1]!, capabilities: ["overview:read"] };
+    const next = await loadPortfolio([projects[0]!, reduced, projects[2]!, projects[3]!], signal);
+    const merged = mergePortfolio(prior, next);
+    expect(merged.project_0?.overview).toEqual(overview("project_0"));
+    expect(merged.project_1?.overview).toBeNull();
+    expect(merged.project_2?.overview).toBeNull();
+    expect(merged.project_3?.overview).toBeNull();
+    expect(merged.project_4).toBeUndefined();
   });
 
   it("falls back to bounded parallel requests on 404 and preserves unknown and denied projects", async () => {

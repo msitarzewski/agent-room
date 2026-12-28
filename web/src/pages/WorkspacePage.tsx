@@ -4,7 +4,7 @@ import type { Claim, CoordinationRequest, PortfolioActivityItem, PortfolioActivi
 import { useAuth } from "../auth/AuthContext";
 import { ActionFeedback, RelativeTime, SourceFreshness, StatusPill, hasCapability } from "../components/Common";
 import { useStream } from "../stream/StreamContext";
-import { loadPortfolio, PORTFOLIO_PAGE_SIZE, portfolioRegions, portfolioSignals, projectRegion, taskWaveId, waveRollups, type PortfolioEntry, type PortfolioRegion, type PortfolioSignal } from "../workspace/data";
+import { loadPortfolio, mergePortfolio, OVERVIEW_REFRESH_MS, PORTFOLIO_PAGE_SIZE, portfolioRegions, portfolioSignals, projectRegion, taskWaveId, waveRollups, type PortfolioEntry, type PortfolioRegion, type PortfolioSignal } from "../workspace/data";
 import { useWorkspace } from "../workspace/useWorkspace";
 import { activityKindLabel } from "../voice/voiceEngine";
 
@@ -164,8 +164,12 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
       const request = controller;
       void loadPortfolio(targets, request.signal, activeMode).then((next) => {
         if (!request.signal.aborted) {
-          setDirectory((previous) => (isPortfolio ? next : { ...previous, ...next }));
-          setDirectoryError(null);
+          setDirectory((previous) => {
+            const updated = mergePortfolio(previous, next);
+            return isPortfolio ? updated : { ...previous, ...updated };
+          });
+          setDirectoryError(Object.values(next).some((entry) => entry.transient)
+            ? "Some project summaries could not refresh. Showing previous results where available." : null);
         }
       }).catch((caught: unknown) => {
         if (!request.signal.aborted) setDirectoryError(caught instanceof Error ? caught.message : "Project summaries are unavailable.");
@@ -175,7 +179,7 @@ export function WorkspacePage({ mode, navigate }: WorkspacePageProps = {}) {
       }
     };
     refresh();
-    const interval = window.setInterval(refresh, 60_000);
+    const interval = window.setInterval(refresh, OVERVIEW_REFRESH_MS);
     return () => {
       controller.abort();
       activityControllerRef.current?.abort();

@@ -447,6 +447,10 @@ func (s *Server) portfolioOverviews(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, app.Invalid("use /overview for a single project"))
 		return
 	}
+	if !s.limits.allow("portfolio-overviews:"+currentSession(r).User.ID, 12, time.Minute) {
+		writeProblemStatus(w, http.StatusTooManyRequests, "rate_limited", "Portfolio overview rate limit exceeded")
+		return
+	}
 	actors, err := s.portfolioActors(r, "")
 	if err != nil {
 		writeProblem(w, err)

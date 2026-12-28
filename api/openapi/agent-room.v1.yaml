@@ -121,7 +121,7 @@ paths:
     get:
       operationId: listPortfolioOverviews
       summary: Get summaries for all projects with overview or resource read access
-      description: Returns an empty map if no projects are readable. Use /overview for a single project. Per-project coordination visibility applies.
+      description: Returns an empty map if no projects are readable. Projects with undecodable records are omitted. Per-project coordination visibility applies. Former members appear by ID. Each user can request 12 batches per minute. Use /overview for a single project.
       tags: [Coordination]
       responses:
         "200":

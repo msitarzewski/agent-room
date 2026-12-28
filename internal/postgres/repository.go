@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -933,6 +934,9 @@ func (r *Repository) Workspace(ctx context.Context, projectID string) (app.Works
 
 func projectSources(ctx context.Context, tx pgx.Tx, projectID string) ([]app.WorkspaceSource, error) {
 	sources, err := projectSourcesBatch(ctx, tx, []string{projectID})
+	if err == nil && sources[projectID] == nil {
+		return nil, errors.New("cannot decode project sources")
+	}
 	return sources[projectID], err
 }
 
@@ -942,9 +946,14 @@ func (r *Repository) Overview(ctx context.Context, projectID string) (map[string
 
 func (r *Repository) OverviewForActor(ctx context.Context, projectID string, actor app.Actor) (map[string]any, error) {
 	overviews, err := r.PortfolioOverviews(ctx, map[string]app.Actor{projectID: actor})
+	if err == nil && overviews[projectID] == nil {
+		return nil, errors.New("cannot decode project overview")
+	}
 	return overviews[projectID], err
 }
 
+// A missing key indicates an unreadable project. A project without sources
+// has an empty slice, including when no source rows were returned.
 func projectSourcesBatch(ctx context.Context, tx pgx.Tx, projectIDs []string) (map[string][]app.WorkspaceSource, error) {
 	out := make(map[string][]app.WorkspaceSource, len(projectIDs))
 	for _, projectID := range projectIDs {
@@ -964,7 +973,7 @@ func projectSourcesBatch(ctx context.Context, tx pgx.Tx, projectIDs []string) (m
 		GROUP BY e.project_id,e.source_system
 	)
 	SELECT s.project_id,s.source_system,max(s.last_received_at),max(s.last_collected_at),
-		(p.document->>'source_last_successful_collection_at')::timestamptz,
+		p.document->'source_last_successful_collection_at',
 		p.document->'source_observation'
 	FROM observed s
 	JOIN unnest($1::text[], $2::text[]) AS ids(project_id,github_id) ON ids.project_id=s.project_id
@@ -979,17 +988,23 @@ func projectSourcesBatch(ctx context.Context, tx pgx.Tx, projectIDs []string) (m
 	for rows.Next() {
 		var projectID string
 		var source app.WorkspaceSource
-		var observation json.RawMessage
-		if err := rows.Scan(&projectID, &source.System, &source.LastReceivedAt, &source.LastCollectedAt, &source.LastSuccessfulCollectionAt, &observation); err != nil {
+		var lastSuccess, observation json.RawMessage
+		if err := rows.Scan(&projectID, &source.System, &source.LastReceivedAt, &source.LastCollectedAt, &lastSuccess, &observation); err != nil {
 			return nil, err
 		}
+		if _, ok := out[projectID]; !ok {
+			continue
+		}
+		// Decode both fields here. A SQL timestamp cast would abort the
+		// transaction for every project on one malformed document.
+		if (len(lastSuccess) > 0 && json.Unmarshal(lastSuccess, &source.LastSuccessfulCollectionAt) != nil) ||
+			(len(observation) > 0 && json.Unmarshal(observation, &source.ProjectObservation) != nil) {
+			slog.WarnContext(ctx, "cannot decode project sources", "project_id", projectID)
+			delete(out, projectID)
+			continue
+		}
 		source.LastSeen = source.LastReceivedAt
-		if len(observation) > 0 && string(observation) != "null" {
-			var project domain.ProjectObservation
-			if err := json.Unmarshal(observation, &project); err != nil {
-				return nil, err
-			}
-			source.ProjectObservation = &project
+		if project := source.ProjectObservation; project != nil {
 			source.LastCollectedAt = &project.CollectedAt
 			source.ScanStatus = &project.ScanStatus
 		}
@@ -1042,7 +1057,9 @@ func (r *Repository) PortfolioOverviews(ctx context.Context, actors map[string]a
 	}
 
 	cursorsByProject := make(map[string]int64, len(projectIDs))
-	cursorRows, err := tx.Query(ctx, `SELECT project_id,COALESCE(max(cursor),0) FROM events WHERE project_id=ANY($1::text[]) GROUP BY project_id`, projectIDs)
+	cursorRows, err := tx.Query(ctx, `SELECT ids.project_id,
+		COALESCE((SELECT max(e.cursor) FROM events e WHERE e.project_id = ids.project_id), 0)
+		FROM unnest($1::text[]) AS ids(project_id)`, projectIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -1079,10 +1096,14 @@ func (r *Repository) PortfolioOverviews(ctx context.Context, actors map[string]a
 	var nameProjects, nameIDs []string
 	var documents map[domain.ResourceType][]json.RawMessage
 	var current string
-	finishProject := func() error {
+	finishProject := func() {
+		if _, ok := sourcesByProject[current]; !ok {
+			return
+		}
 		coordination, err := summarizeCoordination(documents, actors[current], generatedAt)
 		if err != nil {
-			return err
+			slog.WarnContext(ctx, "cannot decode project coordination", "project_id", current)
+			return
 		}
 		coordinations[current] = coordination
 		names[current] = map[string]string{}
@@ -1102,7 +1123,6 @@ func (r *Repository) PortfolioOverviews(ctx context.Context, actors map[string]a
 				nameIDs = append(nameIDs, item.Recipient.ID)
 			}
 		}
-		return nil
 	}
 	for docRows.Next() {
 		var projectID string
@@ -1113,9 +1133,7 @@ func (r *Repository) PortfolioOverviews(ctx context.Context, actors map[string]a
 		}
 		if documents == nil || current != projectID {
 			if documents != nil {
-				if err := finishProject(); err != nil {
-					return nil, err
-				}
+				finishProject()
 			}
 			current = projectID
 			documents = map[domain.ResourceType][]json.RawMessage{}
@@ -1128,9 +1146,7 @@ func (r *Repository) PortfolioOverviews(ctx context.Context, actors map[string]a
 		return nil, err
 	}
 	if documents != nil {
-		if err := finishProject(); err != nil {
-			return nil, err
-		}
+		finishProject()
 	}
 
 	if len(nameIDs) > 0 {
@@ -1162,12 +1178,15 @@ func (r *Repository) PortfolioOverviews(ctx context.Context, actors map[string]a
 
 	out := make(map[string]map[string]any, len(projectIDs))
 	for _, projectID := range projectIDs {
+		coordination, ok := coordinations[projectID]
+		if !ok {
+			continue
+		}
 		actor := actors[projectID]
 		counts := countsByProject[projectID]
 		if !actor.Can("resource:read") {
 			delete(counts, "coordination_request")
 		}
-		coordination := coordinations[projectID]
 		for i := range coordination.Items {
 			item := &coordination.Items[i]
 			item.OwnerName = boundedCoordinationText(names[projectID][item.OwnerID], 256)

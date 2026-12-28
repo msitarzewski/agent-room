@@ -1514,6 +1514,10 @@ func TestServerAndMCPIntegrationBoundaries(t *testing.T) {
 		downloadLimited := api(http.MethodGet, "/api/v1/artifacts/missing/content?project_id="+projectID, nil, nil)
 		expectHTTPProblem(t, downloadLimited, http.StatusTooManyRequests, "rate_limited")
 
+		exhaustBucket("portfolio-overviews:httpapi-operator")
+		overviewsLimited := api(http.MethodGet, "/api/v1/portfolio/overviews", nil, nil)
+		expectHTTPProblem(t, overviewsLimited, http.StatusTooManyRequests, "rate_limited")
+
 		exhaustBucket("actor:httpapi-operator:" + projectID)
 		actorLimited := api(http.MethodGet, "/api/v1/tasks?project_id="+projectID, nil, nil)
 		expectHTTPProblem(t, actorLimited, http.StatusTooManyRequests, "rate_limited")

@@ -120,6 +120,34 @@ export interface PortfolioEntry {
   overview: ProjectOverview | null;
   state: "ready" | "error" | "denied";
   error: string | null;
+  transient?: boolean;
+}
+
+export const OVERVIEW_REFRESH_MS = 60_000;
+
+function failedOverview(project: Project, caught: unknown): PortfolioEntry {
+  const status = caught instanceof ApiError ? caught.status : undefined;
+  return {
+    project, overview: null,
+    state: status === 401 || status === 403 ? "denied" : "error",
+    error: caught instanceof Error ? caught.message : "Unable to load project summary.",
+    transient: status === 429 || (status !== undefined && status >= 500) || caught instanceof TypeError,
+  };
+}
+
+/** Only reuse a summary across temporary failures with unchanged access. */
+export function mergePortfolio(
+  previous: Record<string, PortfolioEntry>,
+  next: Record<string, PortfolioEntry>,
+): Record<string, PortfolioEntry> {
+  return Object.fromEntries(Object.entries(next).map(([id, entry]) => {
+    const prior = previous[id];
+    if (entry.transient && prior?.overview?.project_id === id &&
+      prior.project.capabilities.every((cap) => entry.project.capabilities.includes(cap))) {
+      return [id, { ...entry, overview: prior.overview }];
+    }
+    return [id, entry];
+  }));
 }
 
 function canReadOverview(project: Project): boolean {
@@ -153,11 +181,7 @@ async function loadPortfolioPerProject(
         entry = { project, overview, state: "ready", error: null };
       } catch (caught) {
         signal.throwIfAborted();
-        entry = {
-          project, overview: null,
-          state: caught instanceof ApiError && [401, 403].includes(caught.status) ? "denied" : "error",
-          error: caught instanceof Error ? caught.message : "Unable to load project summary.",
-        };
+        entry = failedOverview(project, caught);
       }
       entries.push([project.id, entry]);
     }
@@ -196,10 +220,8 @@ export async function loadPortfolio(
     if (caught instanceof ApiError && caught.status === 404) {
       return loadPortfolioPerProject(projects, signal);
     }
-    const state = caught instanceof ApiError && [401, 403].includes(caught.status) ? "denied" : "error";
-    const error = caught instanceof Error ? caught.message : "Unable to load project summary.";
     return Object.fromEntries(
-      projects.map((project) => [project.id, canReadOverview(project) ? { project, overview: null, state, error } : deniedOverview(project)] as const),
+      projects.map((project) => [project.id, canReadOverview(project) ? failedOverview(project, caught) : deniedOverview(project)]),
     );
   }
 }

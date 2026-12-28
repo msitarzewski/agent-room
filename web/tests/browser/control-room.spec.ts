@@ -94,8 +94,9 @@ async function fulfillApi(route: Route, empty = false) {
       expires_at: "2026-07-27T20:00:00Z", csrf_token: "browser-csrf",
     } });
   }
-  if (url.pathname === "/api/v1/overview") {
-    return route.fulfill({ json: { project_id: "project_alpha", counts: empty ? {} : { task: 2, attention: 1 }, event_cursor: 42, generated_at: new Date().toISOString() } });
+  if (url.pathname === "/api/v1/overview" || url.pathname === "/api/v1/portfolio/overviews") {
+    const overview = { project_id: "project_alpha", counts: empty ? {} : { task: 2, attention: 1 }, event_cursor: 42, generated_at: new Date().toISOString() };
+    return route.fulfill({ json: url.pathname === "/api/v1/overview" ? overview : { items: { project_alpha: overview } } });
   }
   if (url.pathname === "/api/v1/workspace") {
     const resources = Object.fromEntries(["tasks", "agents", "runs", "attention", "evidence", "artifacts", "claims", "approvals"].map((kind) => [kind, empty ? [] : data[`/api/v1/${kind}`] ?? []]));
@@ -304,15 +305,21 @@ test("keeps 99 project contexts calm, exposes the actual source blocker and rest
   const now = new Date().toISOString();
   const projects = Array.from({ length: 99 }, (_, index) => ({ id: index === 0 ? "project_alpha" : `project_${String(index).padStart(3, "0")}`, name: `Project ${String(index).padStart(3, "0")}`, version: 1, updated_at: now, capabilities: ["*"] }));
   await page.route("**/api/v1/projects", (route) => route.fulfill({ json: { items: projects, next_cursor: null } }));
-  await page.route("**/api/v1/overview?*", (route) => {
-    const id = new URL(route.request().url()).searchParams.get("project_id");
+  const overviewFor = (id: string) => {
     const blocked = id === "project_alpha";
     const working = id === "project_001";
     const partial = id === "project_002";
-    return route.fulfill({ json: { project_id: id, event_cursor: 42, generated_at: now, counts: { task: blocked ? 1 : 0 }, sources: [{ system: "sentry", last_seen: now, last_collected_at: now, last_successful_collection_at: now, scan_status: partial ? "partial" : "complete" }], coordination: {
+    return { project_id: id, event_cursor: 42, generated_at: now, counts: { task: blocked ? 1 : 0 }, sources: [{ system: "sentry", last_seen: now, last_collected_at: now, last_successful_collection_at: now, scan_status: partial ? "partial" : "complete" }], coordination: {
       complete: true, truncated: false, counts: { running_work: working ? 1 : 0, agent_presence: working ? 1 : 0, unfinished_tasks: 0, blocked_tasks: blocked ? 1 : 0, canonical_blocked_tasks: 0, source_blocked_tasks: blocked ? 1 : 0, requests: 0, reviews: 0, human_escalations: 0, human_approvals: 0 },
       items: blocked ? [{ kind: "blocker", resource_type: "task", id: "task_1", task_id: "task_1", title: "Recorded source dependency wait", status: "source:Blocked", detail: "Waiting for the provider's upstream evidence.", source_system: "sentry", updated_at: now, human_escalation: false }] : working ? [{ kind: "run", resource_type: "run", id: "actual_run", title: "Validate provider evidence", owner_id: "agent_builder", owner_name: "Builder", status: "running", updated_at: now, human_escalation: false, source_system: "codex" }] : [],
-    } } });
+    } };
+  };
+  await page.route("**/api/v1/portfolio/overviews", (route) => route.fulfill({
+    json: { items: Object.fromEntries(projects.map(({ id }) => [id, overviewFor(id)])) },
+  }));
+  await page.route("**/api/v1/overview?*", (route) => {
+    const id = new URL(route.request().url()).searchParams.get("project_id");
+    return route.fulfill({ json: overviewFor(id ?? "") });
   });
   await page.route("**/api/v1/workspace?*", (route) => {
     const id = new URL(route.request().url()).searchParams.get("project_id");
