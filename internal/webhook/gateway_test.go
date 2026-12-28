@@ -48,17 +48,17 @@ func attemptFor(t *testing.T, gateway *Gateway, url string) app.WebhookAttempt {
 // The vectors are published in the receiver contract so any runtime can check
 // its verifier against them.
 func TestSignMatchesPublishedVector(t *testing.T) {
-	secret := []byte("whsec_ZXhhbXBsZS1zaWduaW5nLWtleQ==")
+	secret := []byte("whsec_ZXhhbXBsZS1rZXk=")
 	body := []byte(`{"event_id":"event-1","event_type":"coordination_request.created","project_id":"example-project","recipient":"agent_hermes","resource_id":"request-1","version":1,"occurred_at":"2026-12-27T12:00:00Z"}`)
 	got := Sign(secret, "1798372800", "whdel_example", body)
-	if want := "v1=1f0a4dd2dd08d54e76dbeaf1a2a81f75f13bc8496951d24af00a3b38a9f3bffd"; got != want {
+	if want := "v1=5b629301f43715463cc3db82f683b8a613239ee89dbe53bc3983ea7e6b8fa168"; got != want {
 		t.Fatalf("signature=%s want %s", got, want)
 	}
 	gotStandard := SignStandard(secret, "event-1", "1798372800", body)
-	if want := "v1,h44EiUQlTrPhJ1QOk4nxYhW4+Xptr+VRIgpQFvJ7Uhc="; gotStandard != want {
+	if want := "v1,53GrtG48Hx6yPccC6ci9wcTpome0MjLRyuMViqAPz/o="; gotStandard != want {
 		t.Fatalf("standard signature=%s want %s", gotStandard, want)
 	}
-	if raw := SignStandard([]byte("example-signing-key"), "event-1", "1798372800", body); raw != gotStandard {
+	if raw := SignStandard([]byte("example-key"), "event-1", "1798372800", body); raw != gotStandard {
 		t.Fatalf("raw key standard signature=%s want %s", raw, gotStandard)
 	}
 }
