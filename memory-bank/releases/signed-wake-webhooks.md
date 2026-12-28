@@ -134,12 +134,12 @@ Test vector, using the body shown above without a trailing newline:
 
 | Input | Value |
 |---|---|
-| Secret | `whsec_ZXhhbXBsZS1zaWduaW5nLWtleQ==` |
+| Secret | `whsec_ZXhhbXBsZS1rZXk=` |
 | Timestamp | `1798372800` |
 | Delivery ID | `whdel_example` |
 | Event / `webhook-id` | `event-1` |
-| `X-AgentRoom-Signature` | `v1=1f0a4dd2dd08d54e76dbeaf1a2a81f75f13bc8496951d24af00a3b38a9f3bffd` |
-| `webhook-signature` | `v1,h44EiUQlTrPhJ1QOk4nxYhW4+Xptr+VRIgpQFvJ7Uhc=` |
+| `X-AgentRoom-Signature` | `v1=5b629301f43715463cc3db82f683b8a613239ee89dbe53bc3983ea7e6b8fa168` |
+| `webhook-signature` | `v1,53GrtG48Hx6yPccC6ci9wcTpome0MjLRyuMViqAPz/o=` |
 
 ### Responses and retries
 
