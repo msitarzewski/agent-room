@@ -16,7 +16,7 @@ PRs #22–#33 merged December 10–13. The December 27 review checked `main` at 
 ### PRs #25–#28 — Audio recovery and spoken chat
 - **#25 (`9d4f880`)** restored audio on the first gesture after reload, with **Unmute audio** when needed. MCP asks for one or two spoken sentences in chat and technical details in evidence (`web/src/voice/voiceEngine.ts:608-617`, `internal/httpapi/mcp.go:17`).
 - **#26 (`8380271`)** and **#27 (`1f5bbfb`)** pronounce Copilot as “Co-pilot” and strip hashes, UUIDs, opaque machine IDs and bare URLs from speech. Full messages remain readable in chat (`web/src/voice/voiceEngine.ts:269-366`).
-- **#28 (`00d4023`)** added `AGENTROOM_TTS_PRONUNCIATIONS`. The server applies comma-separated `term=spoken` mappings once, case-insensitively, before synthesis (`internal/config/config.go:278-280`, `internal/httpapi/voice.go:187-222`).
+- **#28 (`00d4023`)** added `AGENTROOM_TTS_PRONUNCIATIONS`. The server applies comma-separated `term=spoken` mappings once, case-insensitively, before synthesis (`internal/config/config.go:278-280`, `internal/httpapi/voice.go:163-226`).
 
 ### PRs #29–#32 — Activity and Stage view
 - **#29 (`a42d7d6`)** added mode-aware Portfolio navigation and `/activity`. Stream updates refresh cross-project charts for 24 hours, 7 days or 30 days. The waveform uses Web Audio frequency data during neural playback and a visual fallback for browser speech (`web/src/components/AppShell.tsx:16-23`, `web/src/pages/ActivityPage.tsx:125-159`, `web/src/voice/voiceEngine.ts:802-803`).
