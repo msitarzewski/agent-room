@@ -239,6 +239,14 @@ work, and revoke temporary acceptance credentials when testing is complete.
 See `README.md#agent-coordination` for the command and
 `releases/agent-coordination-workspace.md` for acceptance evidence.
 
+## Signed Wake Webhooks
+
+Outbound webhooks stay off until `AGENTROOM_WEBHOOK_ALLOWED_ORIGINS` names an
+exact receiver origin and a human creates a subscription. Prerequisites, trace
+inspection, replay, disable, and secret rotation are in
+`releases/signed-wake-webhooks.md#operator-procedure`. Rotating the daemon
+session secret requires recreating every subscription.
+
 ## Shared-host Migration
 
 Michael approved moving the local instance to the operator-designated shared

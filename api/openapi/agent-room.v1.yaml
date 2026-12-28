@@ -302,6 +302,102 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "409": {$ref: "#/components/responses/Conflict"}
         "428": {$ref: "#/components/responses/PreconditionRequired"}
+  /webhooks:
+    get:
+      operationId: listWebhookSubscriptions
+      summary: List project webhook subscriptions
+      description: Requires an authenticated human with webhook:manage. Signing secrets are never returned. Not available on the private service-token listener or over MCP.
+      tags: [Control]
+      parameters: [{$ref: "#/components/parameters/Project"}]
+      responses:
+        "200": {description: Subscriptions, content: {application/json: {schema: {$ref: "#/components/schemas/WebhookSubscriptionList"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+    post:
+      operationId: createWebhookSubscription
+      summary: Subscribe an agent to signed wake-ups
+      description: Requires an authenticated human with webhook:manage and a URL whose origin the host operator approved. The signing secret is returned once; an idempotent replay omits it. One enabled subscription is allowed per project, recipient, and URL.
+      tags: [Control]
+      parameters: [{$ref: "#/components/parameters/Project"}, {$ref: "#/components/parameters/CSRF"}, {$ref: "#/components/parameters/IdempotencyKey"}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/CreateWebhookSubscription"}}}}
+      responses:
+        "201": {description: Subscription created or replayed, content: {application/json: {schema: {$ref: "#/components/schemas/CreatedWebhookSubscription"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /webhooks/{id}:
+    get:
+      operationId: getWebhookSubscription
+      summary: Get a webhook subscription
+      tags: [Control]
+      parameters: [{$ref: "#/components/parameters/ID"}, {$ref: "#/components/parameters/Project"}]
+      responses:
+        "200": {description: Subscription without its signing secret, content: {application/json: {schema: {$ref: "#/components/schemas/WebhookSubscription"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /webhooks/{id}/enable:
+    post:
+      operationId: enableWebhookSubscription
+      summary: Resume a webhook subscription
+      description: Held deliveries become due again. Requests that closed in the meantime are skipped. Events that occurred while disabled are not queued.
+      tags: [Control]
+      parameters: [{$ref: "#/components/parameters/ID"}, {$ref: "#/components/parameters/Project"}, {$ref: "#/components/parameters/CSRF"}, {$ref: "#/components/parameters/IdempotencyKey"}, {$ref: "#/components/parameters/IfMatch"}]
+      responses:
+        "200": {description: Updated or replayed subscription, content: {application/json: {schema: {$ref: "#/components/schemas/WebhookSubscription"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
+  /webhooks/{id}/disable:
+    post:
+      operationId: disableWebhookSubscription
+      summary: Stop a webhook subscription
+      description: Stops new claims. An attempt claimed just before the change may still be sent. Queued deliveries are held, not discarded.
+      tags: [Control]
+      parameters: [{$ref: "#/components/parameters/ID"}, {$ref: "#/components/parameters/Project"}, {$ref: "#/components/parameters/CSRF"}, {$ref: "#/components/parameters/IdempotencyKey"}, {$ref: "#/components/parameters/IfMatch"}]
+      responses:
+        "200": {description: Updated or replayed subscription, content: {application/json: {schema: {$ref: "#/components/schemas/WebhookSubscription"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "428": {$ref: "#/components/responses/PreconditionRequired"}
+  /webhooks/{id}/deliveries:
+    get:
+      operationId: listWebhookDeliveries
+      summary: Inspect the delivery trace, newest first
+      tags: [Control]
+      parameters:
+        - {$ref: "#/components/parameters/ID"}
+        - {$ref: "#/components/parameters/Project"}
+        - {name: status, in: query, description: Only deliveries in this state, schema: {$ref: "#/components/schemas/WebhookDeliveryStatus"}}
+        - {$ref: "#/components/parameters/Cursor"}
+        - {$ref: "#/components/parameters/Limit"}
+      responses:
+        "200": {description: Delivery trace page, content: {application/json: {schema: {$ref: "#/components/schemas/WebhookDeliveryPage"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /webhooks/{id}/deliveries/{delivery_id}/replay:
+    post:
+      operationId: replayWebhookDelivery
+      summary: Requeue a dead delivery
+      description: Only a dead delivery of an enabled subscription can be replayed. Delivery and event identifiers stay the same, so receivers still deduplicate.
+      tags: [Control]
+      parameters:
+        - {$ref: "#/components/parameters/ID"}
+        - {name: delivery_id, in: path, required: true, description: Delivery identifier, schema: {type: string, minLength: 1}}
+        - {$ref: "#/components/parameters/Project"}
+        - {$ref: "#/components/parameters/CSRF"}
+        - {$ref: "#/components/parameters/IdempotencyKey"}
+      responses:
+        "200": {description: Requeued or replayed delivery, content: {application/json: {schema: {$ref: "#/components/schemas/WebhookDelivery"}}}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
   /agents:
     get:
       operationId: listAgents
@@ -1147,6 +1243,77 @@ components:
       required: [items]
       properties:
         items: {type: array, items: {$ref: "#/components/schemas/CoordinationRequest"}}
+        next_cursor: {type: string}
+    WebhookEventType: {type: string, enum: [coordination_request.created]}
+    WebhookDeliveryStatus: {type: string, enum: [pending, delivering, delivered, dead, skipped]}
+    CreateWebhookSubscription:
+      type: object
+      additionalProperties: false
+      required: [recipient, url]
+      properties:
+        recipient: {type: string, minLength: 1, maxLength: 512, description: Agent identifier in this project.}
+        url: {type: string, format: uri, maxLength: 2048, description: "Approved https URL, or http on loopback. No credentials, query, or fragment. Stored with a lowercase scheme and host and without a default port."}
+        event_types: {type: array, minItems: 1, uniqueItems: true, default: [coordination_request.created], description: Omit for the default. An empty list is rejected., items: {$ref: "#/components/schemas/WebhookEventType"}}
+    WebhookSubscription:
+      type: object
+      required: [id, project_id, recipient, event_types, url, enabled, version, created_by, created_at, updated_at]
+      properties:
+        id: {type: string}
+        project_id: {type: string}
+        recipient: {type: string}
+        event_types: {type: array, items: {$ref: "#/components/schemas/WebhookEventType"}}
+        url: {type: string, format: uri}
+        enabled: {type: boolean}
+        version: {type: integer, format: int64, minimum: 1}
+        created_by: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    CreatedWebhookSubscription:
+      allOf:
+        - {$ref: "#/components/schemas/WebhookSubscription"}
+        - type: object
+          properties:
+            secret: {type: string, description: Signing secret shown only on first creation. Store it in the receiver's private configuration.}
+    WebhookSubscriptionList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/WebhookSubscription"}}
+    WebhookEnvelope:
+      type: object
+      description: The complete signed body sent to a receiver. It carries identifiers only; read authoritative state over authenticated MCP.
+      required: [event_id, event_type, project_id, recipient, resource_id, version, occurred_at]
+      properties:
+        event_id: {type: string, description: Stable across retries and replays. Deduplicate on this value.}
+        event_type: {$ref: "#/components/schemas/WebhookEventType"}
+        project_id: {type: string}
+        recipient: {type: string}
+        resource_id: {type: string}
+        version: {type: integer, format: int64, minimum: 1, description: Resource version when the event occurred.}
+        occurred_at: {type: string, format: date-time}
+    WebhookDelivery:
+      allOf:
+        - {$ref: "#/components/schemas/WebhookEnvelope"}
+        - type: object
+          required: [id, subscription_id, status, attempts, replays, created_at, updated_at]
+          properties:
+            id: {type: string}
+            subscription_id: {type: string}
+            status: {$ref: "#/components/schemas/WebhookDeliveryStatus"}
+            attempts: {type: integer, minimum: 0, description: Attempts since creation or the latest operator replay.}
+            replays: {type: integer, minimum: 0}
+            next_attempt_at: {type: string, format: date-time, description: When a pending delivery is due or a delivering lease expires.}
+            last_attempt_at: {type: string, format: date-time, description: Absent until the first attempt after creation or a replay.}
+            last_http_status: {type: integer, description: Absent when the latest outcome is unknown or had no HTTP response.}
+            last_error: {type: string, description: Bounded failure class. Never contains receiver response content or the destination URL.}
+            delivered_at: {type: string, format: date-time}
+            created_at: {type: string, format: date-time}
+            updated_at: {type: string, format: date-time}
+    WebhookDeliveryPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/WebhookDelivery"}}
         next_cursor: {type: string}
     CoordinationSummary:
       type: object

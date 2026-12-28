@@ -1426,3 +1426,22 @@ func TestServiceTaskWaveMetadata(t *testing.T) {
 		t.Fatal("non-string wave_id accepted")
 	}
 }
+
+func TestWebhookBackoffIsExponentialAndBounded(t *testing.T) {
+	policy := DefaultWebhookRetryPolicy()
+	if policy.Lease <= 10*time.Second {
+		t.Fatal("the lease must outlast a single send")
+	}
+	var previous, total time.Duration
+	for attempt := 1; attempt < policy.MaxAttempts; attempt++ {
+		delay := policy.Backoff(attempt)
+		if delay > policy.MaxDelay || (delay != policy.MaxDelay && attempt > 1 && delay != 2*previous) {
+			t.Fatalf("attempt %d delay=%s previous=%s", attempt, delay, previous)
+		}
+		previous = delay
+		total += delay
+	}
+	if policy.Backoff(1) != 5*time.Second || policy.Backoff(1000) != time.Hour || total < 2*time.Hour || total > 3*time.Hour {
+		t.Fatalf("first=%s total=%s", policy.Backoff(1), total)
+	}
+}

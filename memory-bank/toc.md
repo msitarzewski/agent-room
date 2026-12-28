@@ -14,6 +14,7 @@ This index routes future sessions to the smallest useful context set. `boot.md` 
 
 ## Recent Task Records
 
+- [Signed wake webhooks](./releases/signed-wake-webhooks.md) — receiver contract, delivery trace, replay and disable procedure; off by default until host operator enables an origin
 - [Neural voice, Activity and Stage view](./tasks/2026-12/271226_neural-voice-and-activity-stage.md) — PRs #22–#33 through `6d75d8c`, including the [Agent Installation Runbook](../README.md#install-with-your-coding-agent)
 - [Portfolio activity, multi-agent waves, and ambient voice](./tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md) — PRs #14–#21: `/portfolio` **"What landed"** feed, fleet (`all_except`) tokens & `create_project`, human-only completion, Milestone 8 durable wave/gate rollups + `--batch-stdin` cockpit bridge, Milestone 9 MCP narration + interleaved Work+Chat + browser Ambient Voice, and README refresh (live on `4d72c48`)
 - [Multi-agent waves and cockpit integration](./releases/multi-agent-waves.md) — completed Milestone 8 & Milestone 9 checklist (`4d72c48`) and remaining operational follow-ups

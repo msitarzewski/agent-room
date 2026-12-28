@@ -1607,6 +1607,79 @@ func TestRepositoryCommandEventProjectionRoundTrip(t *testing.T) {
 
 }
 
+// Paused subscriptions can hold a large backlog. The dispatcher polls four
+// times a second, so held rows must be dropped before turns are assigned.
+func TestWebhookClaimDoesNotRankHeldDeliveries(t *testing.T) {
+	databaseURL := os.Getenv("AGENTROOM_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Fatal("AGENTROOM_TEST_DATABASE_URL is required for integration tests")
+	}
+	ctx := context.Background()
+	repo, err := Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	// Everything happens in one rolled-back transaction, so other suites that
+	// share the database never see these rows.
+	tx, err := repo.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(671327099)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, repo.Pool()); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO projects(id,name) VALUES('webhook-plan','Webhook plan')`,
+		`INSERT INTO webhook_subscriptions(id,project_id,recipient,url,secret_ciphertext,enabled,created_by,created_at,updated_at)
+			SELECT id,'webhook-plan',id,'http://127.0.0.1/hook','x',enabled,'test',now(),now()
+			FROM (VALUES('plan-held',false),('plan-live',true)) AS route(id,enabled)`,
+		`INSERT INTO events(id,project_id,event_type,subject_type,subject_id,actor_id,occurred_at,schema_version,payload)
+			SELECT 'plan-event-'||n,'webhook-plan','coordination_request.created','coordination_request','request-'||n,'test',now(),1,'{}'
+			FROM generate_series(1,200) n`,
+		`INSERT INTO webhook_deliveries(id,subscription_id,event_id,project_id,event_type,recipient,resource_id,resource_version,occurred_at)
+			SELECT 'plan-'||n,CASE WHEN n=200 THEN 'plan-live' ELSE 'plan-held' END,'plan-event-'||n,'webhook-plan',
+				'coordination_request.created','agent','request-'||n,1,now() FROM generate_series(1,200) n`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+claimWebhookDeliveriesSQL, 4, domain.ResourceCoordinationRequest).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	type node struct {
+		Type  string  `json:"Node Type"`
+		Rows  float64 `json:"Actual Rows"`
+		Plans []node  `json:"Plans"`
+	}
+	var plans []struct {
+		Plan node `json:"Plan"`
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("plan=%s err=%v", raw, err)
+	}
+	ranked := -1.0
+	var walk func(node)
+	walk = func(current node) {
+		if current.Type == "WindowAgg" {
+			ranked = current.Rows
+		}
+		for _, child := range current.Plans {
+			walk(child)
+		}
+	}
+	walk(plans[0].Plan)
+	if ranked != 1 {
+		t.Fatalf("ranked %v rows, want only the live delivery\n%s", ranked, raw)
+	}
+}
+
 type integrationController struct {
 	calls atomic.Int64
 }

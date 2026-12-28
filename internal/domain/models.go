@@ -358,6 +358,78 @@ type CoordinationRequest struct {
 	Resolution       *CoordinationResolution `json:"resolution,omitempty"`
 }
 
+// Webhook subscriptions and deliveries are operator configuration, not project
+// resources: they are never ingested, projected, or exposed to agent tokens.
+const (
+	ResourceWebhookSubscription ResourceType = "webhook_subscription"
+	ResourceWebhookDelivery     ResourceType = "webhook_delivery"
+
+	WebhookCoordinationCreated = "coordination_request.created"
+)
+
+type WebhookSubscription struct {
+	ID         string    `json:"id"`
+	ProjectID  string    `json:"project_id"`
+	Recipient  string    `json:"recipient"`
+	EventTypes []string  `json:"event_types"`
+	URL        string    `json:"url"`
+	Enabled    bool      `json:"enabled"`
+	Version    int64     `json:"version"`
+	CreatedBy  string    `json:"created_by"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// WebhookEnvelope is the whole webhook body. It is a doorbell: it names what
+// changed so the receiver can fetch authoritative state, and carries no work.
+type WebhookEnvelope struct {
+	EventID    string    `json:"event_id"`
+	EventType  string    `json:"event_type"`
+	ProjectID  string    `json:"project_id"`
+	Recipient  string    `json:"recipient"`
+	ResourceID string    `json:"resource_id"`
+	Version    int64     `json:"version"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
+type WebhookDelivery struct {
+	ID             string `json:"id"`
+	SubscriptionID string `json:"subscription_id"`
+	WebhookEnvelope
+	Status         string     `json:"status"`
+	Attempts       int        `json:"attempts"`
+	Replays        int        `json:"replays"`
+	NextAttemptAt  *time.Time `json:"next_attempt_at,omitempty"`
+	LastAttemptAt  *time.Time `json:"last_attempt_at,omitempty"`
+	LastHTTPStatus int        `json:"last_http_status,omitempty"`
+	LastError      string     `json:"last_error,omitempty"`
+	DeliveredAt    *time.Time `json:"delivered_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+// DirectedWake builds the envelope for an event that directly addresses one
+// agent. Everything else, including an agent's own requests, wakes nobody.
+func DirectedWake(event Event) (WebhookEnvelope, bool) {
+	if event.Type != WebhookCoordinationCreated || event.SubjectType != ResourceCoordinationRequest {
+		return WebhookEnvelope{}, false
+	}
+	var payload struct {
+		Resource CoordinationRequest `json:"resource"`
+	}
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		return WebhookEnvelope{}, false
+	}
+	recipient := payload.Resource.Recipient
+	if recipient.Type != "agent" || recipient.ID == "" || recipient.ID == event.ActorID || payload.Resource.Version < 1 {
+		return WebhookEnvelope{}, false
+	}
+	return WebhookEnvelope{
+		EventID: event.ID, EventType: event.Type, ProjectID: event.ProjectID, Recipient: recipient.ID,
+		ResourceID: event.SubjectID, Version: payload.Resource.Version, OccurredAt: event.OccurredAt.UTC(),
+	}, true
+}
+
 type Situation struct {
 	Base
 	Kind          string     `json:"kind"`

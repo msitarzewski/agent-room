@@ -50,6 +50,7 @@ type Service struct {
 	clock      Clock
 	ids        IDGenerator
 	controller RunController
+	webhooks   WebhookGateway
 }
 
 func NewService(repo Repository, publisher Publisher) *Service {

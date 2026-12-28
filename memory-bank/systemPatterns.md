@@ -180,7 +180,9 @@ The initial Hermes adapter uses:
 - lifecycle hooks for session, step, and tool milestones
 - the Hermes API for session reconciliation and chat when appropriate
 - Agent Room's MCP server for Pip's authorized tools and resources
-- webhook support only where an inbound trigger is the correct direction
+- webhook support only where an inbound trigger is the correct direction; Agent
+  Room's side is the signed, identifiers-only doorbell in
+  `releases/signed-wake-webhooks.md`, and all work still goes through MCP
 
 Hermes and Agent Room have independent processes, persistent data, upgrades, health checks, and rollbacks.
 

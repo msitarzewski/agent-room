@@ -14,5 +14,7 @@ AGENTROOM_ARTIFACT_DIR=/var/lib/agentroom/artifacts
 AGENTROOM_WEB_DIR=/opt/agentroom/current/web
 AGENTROOM_LOG_LEVEL=info
 AGENTROOM_OTEL_EXPORTER_OTLP_ENDPOINT=
+# Exact receiver origins for signed wake webhooks (comma-separated). Empty permits none.
+AGENTROOM_WEBHOOK_ALLOWED_ORIGINS=
 AGENTROOM_MAX_REQUEST_BYTES=262144
 AGENTROOM_SHUTDOWN_TIMEOUT=30s

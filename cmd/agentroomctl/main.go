@@ -13,10 +13,13 @@ import (
 	"time"
 
 	"github.com/msitarzewski/agent-room/internal/adapters"
+	"github.com/msitarzewski/agent-room/internal/app"
 	"github.com/msitarzewski/agent-room/internal/auth"
 	"github.com/msitarzewski/agent-room/internal/config"
+	"github.com/msitarzewski/agent-room/internal/domain"
 	"github.com/msitarzewski/agent-room/internal/postgres"
 	"github.com/msitarzewski/agent-room/internal/version"
+	"github.com/msitarzewski/agent-room/internal/webhook"
 )
 
 func main() {
@@ -41,7 +44,7 @@ func run() error {
 		return err
 	}
 	if len(command) == 0 {
-		return errors.New("command required: report, migrate, bootstrap, project, membership, service-token, projection, maintenance, doctor, version")
+		return errors.New("command required: report, migrate, bootstrap, project, membership, service-token, webhook, projection, maintenance, doctor, version")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -132,7 +135,7 @@ func run() error {
 		if len(command) != 5 {
 			return errors.New("usage: agentroomctl bootstrap <project-id> <project-name> <oidc-subject> <email>")
 		}
-		capabilities := []string{"resource:read", "resource:write", "event:read", "event:ingest", "overview:read", "task:transition", "attention:manage", "approval:request", "approval:decide", "claim:review", "run:pause", "run:resume", "run:cancel", "run:message", "run:redirect"}
+		capabilities := []string{"resource:read", "resource:write", "event:read", "event:ingest", "overview:read", "task:transition", "attention:manage", "approval:request", "approval:decide", "claim:review", "run:pause", "run:resume", "run:cancel", "run:message", "run:redirect", "webhook:manage"}
 		return repo.Bootstrap(ctx, command[1], command[2], command[3], command[4], capabilities)
 	case "project":
 		if len(command) == 4 && command[1] == "fleet-access" && (command[3] == "enable" || command[3] == "disable") {
@@ -230,9 +233,70 @@ func run() error {
 		default:
 			return errors.New("usage: agentroomctl service-token create <id> <name> <actor-id> <project-id[,project-id...]> <capability,...> [expiry-days] | create-fleet <id> <name> <actor-id> <capability,...> [expiry-days] [exclude-project-id,...] | list | expiring [window-days] | revoke <id>")
 		}
+	case "webhook":
+		gateway, err := webhook.New(cfg.SessionSecret, cfg.WebhookAllowedOrigins)
+		if err != nil {
+			return fmt.Errorf("AGENTROOM_WEBHOOK_ALLOWED_ORIGINS: %w", err)
+		}
+		service := app.NewService(repo, nil)
+		service.SetWebhooks(gateway)
+		return webhookCommand(ctx, service, command[1:], os.Stdout)
 	default:
 		return fmt.Errorf("unknown command %q", command[0])
 	}
+}
+
+const webhookUsage = `usage: agentroomctl webhook create <project-id> <recipient-agent-id> <url> [event-type,...]
+  | list <project-id>
+  | enable|disable <project-id> <subscription-id>
+  | deliveries <project-id> <subscription-id> [pending|delivering|delivered|dead|skipped] [cursor]
+  | replay <project-id> <subscription-id> <delivery-id>`
+
+// webhookCommand runs as the host operator through the same validated, audited
+// service commands as the HTTP API. Only create prints a signing secret.
+func webhookCommand(ctx context.Context, service *app.Service, args []string, out io.Writer) error {
+	if len(args) < 2 {
+		return errors.New(webhookUsage)
+	}
+	actor := app.Actor{Human: true, ID: "local-operator", Capabilities: map[string]struct{}{"webhook:manage": {}}}
+	action, projectID, rest := args[0], args[1], args[2:]
+	idem := "agentroomctl:" + service.NewID()
+	var result any
+	var err error
+	switch {
+	case action == "create" && (len(rest) == 2 || len(rest) == 3):
+		input := app.CreateWebhookInput{Recipient: rest[0], URL: rest[1]}
+		if len(rest) == 3 {
+			input.EventTypes = splitCapabilities(rest[2])
+		}
+		result, _, err = service.CreateWebhook(ctx, actor, projectID, idem, input, "")
+	case action == "list" && len(rest) == 0:
+		var items []domain.WebhookSubscription
+		items, err = service.Webhooks(ctx, actor, projectID)
+		result = map[string]any{"items": items}
+	case (action == "enable" || action == "disable") && len(rest) == 1:
+		var current domain.WebhookSubscription
+		if current, err = service.Webhook(ctx, actor, projectID, rest[0]); err == nil {
+			result, _, err = service.SetWebhookEnabled(ctx, actor, projectID, rest[0], action == "enable", idem, current.Version, "")
+		}
+	case action == "deliveries" && len(rest) >= 1 && len(rest) <= 3:
+		query := app.WebhookDeliveryQuery{}
+		if len(rest) > 1 {
+			query.Status = rest[1]
+		}
+		if len(rest) > 2 {
+			query.Cursor = rest[2]
+		}
+		result, err = service.WebhookDeliveries(ctx, actor, projectID, rest[0], query)
+	case action == "replay" && len(rest) == 2:
+		result, _, err = service.ReplayWebhookDelivery(ctx, actor, projectID, rest[0], rest[1], idem, "")
+	default:
+		return errors.New(webhookUsage)
+	}
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(result)
 }
 
 func report(args []string) error {
