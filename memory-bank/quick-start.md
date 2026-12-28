@@ -1,6 +1,6 @@
 # Quick Start
 
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-27
 
 ## Project in One Paragraph
 
@@ -43,11 +43,9 @@ Do not confuse `host_agentroom` with `agent_pip`.
 
 ## Current Status
 
-Production deployment is live on the operator-designated remote Linux/amd64
-host at **`4d72c48`** (**Milestones 8 & 9 live**; PRs #14–#21 merged, `main` at
-**`a2fd3dc`**; local workstation hosting retired; daily verified backups and
-7-day published outbox auto-pruning active). Private URLs, ports, host scripts,
-and credentials live exclusively in gitignored `data/local/`.
+**Source snapshot, December 27** — [PRs #22–#33](tasks/2026-12/271226_neural-voice-and-activity-stage.md) bring `main` to **`6d75d8c`**. The last documented live verification covers **`4d72c48`** (Milestones 8 and 9). Keep private configuration in gitignored `data/local/`.
+
+For local setup, follow the [Agent Installation Runbook](../README.md#install-with-your-coding-agent). Start with loopback services, verify health and grant only the MCP capabilities the agent needs.
 
 - **Portfolio & Feeds**: Dedicated `/portfolio` dashboard with live **"What landed"**
   activity feed (`GET /api/v1/portfolio/activity`) and active-first `#project-id`
@@ -61,29 +59,15 @@ and credentials live exclusively in gitignored `data/local/`.
   `ServerOptions.Instructions` narration guidance. Fleet (`all_except`) tokens
   follow projects with fleet access enabled (`agentroomctl project fleet-access`).
 - **Multi-Agent Waves, Lineage & Cockpit Bridge**: Supports `codex`, `claude`,
-  `hermes`, `antigravity`, `opencode`, and `pi`; **Waves & hard gates** rollups
+  `hermes`, `antigravity`, `copilot`, `opencode`, and `pi`; **Waves & hard gates** rollups
   on `/tasks`; wave summary + driver-worker lineage on `/workspace`, `/workers`,
   and `/sessions`; portable `agentroomctl report --batch-stdin` NDJSON cockpit bridge.
-- **Narrated Room & Browser Ambient Voice**: `/chat` interleaves full multiline
-  chat bubbles with narrated work cards (**Work + Chat** / **Chat only**,
-  **This project** / **All projects**, manual **Speak** replay). Topbar **Listen**
-  enables opt-in Web Speech narration with distinct per-agent voices, cooldowns,
-  backlog priming, and queue caps.
+- **Activity** — Choose **All projects (Portfolio)** for Portfolio, Activity, Chat (All) and Health. Open `/activity` for fleet metrics, charts and a voice waveform. Use `/activity?stage=1` to fill the browser window and **Esc** to return. Read detailed updates on `/chat`.
+- **Voice** — Turn on **Listen** for **Chat & decisions** across **All projects** by default. **Voice options** lets you narrow the scope and test fleet voices, including Copilot and OpenCode. Preferences persist locally. If autoplay pauses after reload, select **Unmute audio**. Use **Speak** for one message even with Listen off.
+- **Optional neural TTS** — Browser Web Speech works without a key. Configure `AGENTROOM_TTS_URL` on the server for neural speech and `AGENTROOM_TTS_PRONUNCIATIONS` for custom readings. Keep provider keys server-side. [Voice configuration](../README.md#ambient-voice-neural-tts--narrated-room)
 - **Live local fleet**: **Antigravity**, **Claude Code**, and **Codex** operate
   on fleet tokens under `data/local/agents/` with automatic presence hooks.
 
-Read [Multi-agent waves record](releases/multi-agent-waves.md) and
-[081226 task record](tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md)
-for the latest shipped changes.
+## Current Work
 
-## Next Decision
-
-Choose the next slice of work:
-1. Polish **Ambient Voice** (default to `All projects` on `/portfolio`, filter
-   macOS Eloquence voices, expose per-agent voice selection/error visibility)
-   and evaluate an optional server-side OpenAI-compatible `/v1/audio/speech`
-   neural TTS adapter (local Kokoro or cloud TTS).
-2. Onboard Pip (`agent_pip`, Hermes) with least-privilege hooks, scoped token,
-   and MCP tools once Hermes returns to its primary model.
-3. Configure encrypted off-host backup replication with a verified restore drill,
-   and complete physical Vision Pro spatial acceptance.
+The signed webhook pilot for Hermes (`3881d8af`) targets directed requests. Receivers must verify the notification and check current MCP state before acting. Batched portfolio overviews and voice recovery (`5045cbe5`) are under verification. Both efforts are outside this source snapshot. See the [release checklist](releases/multi-agent-waves.md) for acceptance and operational follow-ups.

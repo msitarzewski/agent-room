@@ -1,14 +1,22 @@
 # Active Context
 
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-27
 
-**State:** DOCS
+**State:** BUILD (signed webhook pilot and portfolio/voice follow-up)
 
-**Substate:** IDLE
+**Substate:** CODING
 
-**Task status:** Production shared-host deployment is live and verified on **`4d72c48`** (**Milestone 8** + **Milestone 9** active; PRs #14–#20 merged and deployed; `main` at **`a2fd3dc`** with refreshed [README.md](../README.md) from PR #21). Local coding runtimes (**Antigravity**, **Claude Code**, **Codex**) operate on fleet (`all_except`) tokens with `project:create`, `task:transition`, and `chat_message:write` over `/api/v1/mcp` (26 tools) and narrate live work across active projects.
+**Source baseline:** `main` at **`6d75d8c`** (PR #33). The last documented live verification covers **`4d72c48`** (Milestones 8 and 9). [Release checklist](releases/multi-agent-waves.md)
 
-## Current Milestone & Next Focus (2026-12-10)
+## Current work (2026-12-27)
+
+- **Signed webhooks for Hermes (`3881d8af`)** — Pilot opt-in notifications for directed coordination requests through the existing outbox. Send only signed event metadata. Hermes must verify freshness and recipient, deduplicate deliveries, then fetch current authorized state over MCP before acting. Retry and replay must preserve a single acknowledgement. Receiver enablement and live configuration remain separate operator decisions.
+- **Portfolio and voice (`5045cbe5`)** — Verify batched portfolio overviews and voice recovery. At the baseline, Activity still requests each project overview separately (`web/src/pages/ActivityPage.tsx:160-164`).
+- **Operational follow-ups** — Keep least-privilege Hermes onboarding, encrypted off-host backup and restore testing, and physical Vision Pro acceptance open.
+
+## December changes on main
+
+- **[PRs #22–#33](tasks/2026-12/271226_neural-voice-and-activity-stage.md)** — Optional server-side neural TTS, Copilot and OpenCode fleet voices, persistent Listen and reload unlock, spoken ID filtering and configurable pronunciations. The live `/activity` dashboard and full-window `/activity?stage=1` focus on telemetry and the voice waveform. Start local setup with the [Agent Installation Runbook](../README.md#install-with-your-coding-agent).
 
 - **Shipped across PRs #14–#21 (`253b7ad` → `a2fd3dc`)**:
   - **PR #14 (`253b7ad`)**: Project-scoped `/workspace` and dedicated `/portfolio` dashboard.
@@ -19,13 +27,8 @@
   - **PR #19 (`51a6060`, Milestone 8)**: Durable `wave_id` and `gate` on `Task` (API, OpenAPI, MCP `create_task`), **Waves & hard gates** rollups + wave filter on `/tasks`, `/workspace` wave summary + driver-worker lineage, and portable `agentroomctl report --batch-stdin` external terminal-cockpit bridge.
   - **PR #20 (`4d72c48`, Milestone 9)**: MCP `ServerOptions.Instructions` encouraging concise agent narration pulses via `send_chat_message`, optional `project_id` filter on `/api/v1/portfolio/activity` & MCP, interleaved **Work + Chat** room on `/chat` (full multiline chat bodies, speaker colors, **Speak** replay), and opt-in zero-API-key browser Web Speech **Ambient Voice** (distinct per-agent voices, `Chat & decisions` vs `All progress`, backlog priming, 8s progress cooldown, 6-item queue cap, stuck-utterance watchdog).
   - **PR #21 (`a2fd3dc`)**: Public `README.md` refresh covering all 26 MCP tools, 12 control-room views, Mermaid architecture diagram, and M8/M9 onboarding.
-- **Completed release checklists**: [Multi-agent waves and cockpit integration](releases/multi-agent-waves.md) (Milestone 8 & Milestone 9 complete and live on `4d72c48`).
-- **Immediate next choices**:
-  1. **Ambient Voice polish & modern neural TTS**: Default Ambient Voice scope to `All projects` (especially on `/portfolio`), filter out robotic macOS Eloquence voices + expose per-agent voice selection/error visibility, and optionally add a server-side OpenAI-compatible `/v1/audio/speech` TTS adapter supporting local neural engines (e.g. Kokoro) or cloud TTS with zero browser API keys.
-  2. Onboard Pip (`agent_pip`, Hermes) with least-privilege hooks, scoped token, and MCP tools once Hermes returns to its primary model.
-  3. Configure encrypted off-host backup replication with a verified restore drill, and complete physical Vision Pro spatial comfort/input/frame-pacing acceptance.
 
-[Latest task record](tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md)
+[Portfolio, waves and ambient voice record](tasks/2026-12/081226_portfolio-waves-and-ambient-voice.md)
 
 ## Late November 2026 Context (PRs #8–#13)
 
