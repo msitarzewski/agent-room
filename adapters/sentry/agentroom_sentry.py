@@ -39,6 +39,12 @@ class ProjectMapping:
     path: Path
     project_id: str
     token_file: Path
+    # After an explicit binding migration, preserve the original external ID.
+    # This legacy path is only an identifier. Never scan it.
+    original_path: Path | None = None
+
+    def external_id(self, instance_id: str) -> str:
+        return instance_id + ":" + str(self.original_path or self.path)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -56,6 +62,16 @@ class Config:
     project_heartbeat_seconds: float = 600
 
 
+def _original_path(item: dict) -> Path | None:
+    if "original_path" not in item:
+        return None
+    path = Path(item["original_path"])
+    if not path.is_absolute():
+        raise ConnectorError("original_path must be an absolute path")
+    # A former checkout may now be a symlink to its replacement.
+    return path if item.get("original_path_is_literal") is True else path.resolve()
+
+
 def load_config(path: Path) -> Config:
     raw = tomllib.loads(path.read_text())
     settings = raw["connector"]
@@ -63,6 +79,7 @@ def load_config(path: Path) -> Config:
     projects = tuple(ProjectMapping(
         Path(item["path"]).expanduser().resolve(), item["project_id"],
         Path(item["token_file"]).expanduser().absolute(),
+        _original_path(item),
     ) for item in raw.get("projects", []))
     config = Config(
         checkout, Path(settings.get("sentry_config", checkout / "sentry.toml")).expanduser().resolve(),
@@ -73,6 +90,8 @@ def load_config(path: Path) -> Config:
         float(settings.get("project_heartbeat_seconds", 600)),
     )
     validate_ingest_url(config.ingest_url)
+    if len({p.original_path or p.path for p in projects}) != len(projects):
+        raise ConnectorError("project source identities must be unique")
     if not config.instance_id or len(config.instance_id) > 128 or not projects:
         raise ConnectorError("instance_id and explicit project mappings are required")
     if len({item.path for item in projects}) != len(projects) or len({item.project_id for item in projects}) != len(projects):
@@ -145,15 +164,89 @@ class SentryReader:
         return {"projects": found, "unreadable": [str(path.resolve()) for path in unreadable], "skipped": [str(path.resolve()) for path in skipped]}
 
 
+def _recover_identity(db: sqlite3.Connection, project_id: str, identity: str):
+    # A successful delivery removes the event from the queue. Never discard an
+    # identity whose latest observation was acknowledged, even on explicit migration.
+    acknowledged = db.execute("""
+        SELECT 1 FROM observations o
+        WHERE o.project_id=? AND o.external_id GLOB 'project.observed:*' AND o.external_id<>?
+          AND NOT EXISTS (
+              SELECT 1 FROM queue q WHERE q.project_id=o.project_id
+                AND json_extract(q.body,'$.source_sequence')=o.sequence
+          )
+        LIMIT 1
+    """, (project_id, "project.observed:" + identity)).fetchone()
+    if acknowledged:
+        raise ConnectorError("original_path conflicts with an acknowledged project identity")
+
+    # Delivery assigns the same next_attempt to every member of a rejected batch.
+    # Replay its tasks unchanged, including tasks no longer in the scan window.
+    db.execute("""
+        UPDATE queue SET status='pending', attempts=0, next_attempt=0, error=NULL
+        WHERE project_id=? AND status='quarantined' AND error='http_400'
+          AND json_extract(body,'$.type')='task.observed'
+          AND next_attempt IN (
+              SELECT next_attempt FROM queue
+              WHERE project_id=? AND status='quarantined' AND error='http_400'
+                AND json_extract(body,'$.type')='project.observed'
+                AND json_extract(body,'$.payload.external_id')<>?
+          )
+    """, (project_id, project_id, identity))
+    db.execute("""
+        DELETE FROM queue WHERE project_id=? AND json_extract(body,'$.type')='project.observed'
+          AND json_extract(body,'$.payload.external_id')<>?
+    """, (project_id, identity))
+    db.execute("""
+        DELETE FROM observations WHERE project_id=? AND external_id GLOB 'project.observed:*'
+          AND external_id<>?
+    """, (project_id, "project.observed:" + identity))
+    db.execute("DELETE FROM project_heartbeats WHERE project_id=?", (project_id,))
+
+
 class Collector(Delivery):
     def __init__(self, config: Config, state: State, reader, sender: Callable | None = None):
         self.config, self.state, self.reader, self.sender = config, state, reader, sender or publish
+        self.bind_projects(config, state)
+
+    @staticmethod
+    def bind_projects(config: Config, state: State, *, migrate: bool = False):
         with state.db:
             state.bind_source(config.instance_id, "sentry")
+            # The checkout binding can be migrated, but the published identity must stay stable.
+            # A failed publish after a move may also have recorded the new path locally.
+            identities: dict[str, set[str]] = {}
+            owners: dict[str, set[str]] = {}
+            for project_id, identity in state.db.execute(
+                "SELECT project_id,external_id FROM observations WHERE external_id GLOB 'project.observed:*'"
+            ):
+                identities.setdefault(project_id, set()).add(identity)
+                owners.setdefault(identity, set()).add(project_id)
             for mapping in config.projects:
-                bindings = state.db.execute("SELECT project_id,path FROM project_bindings WHERE project_id=? OR path=?", (mapping.project_id, str(mapping.path))).fetchall()
-                if any(row["project_id"] != mapping.project_id or row["path"] != str(mapping.path) for row in bindings):
-                    raise ConnectorError("project identity binding changed; an explicit state migration is required")
+                external_id = mapping.external_id(config.instance_id)
+                identity = "project.observed:" + external_id
+                previous = identities.get(mapping.project_id, set())
+                explicit_move = migrate and mapping.original_path is not None
+                known = not previous or identity in previous
+                if not known and explicit_move:
+                    # Fresh local state after a move can contain only the rejected identity.
+                    known = state.db.execute(
+                        "SELECT 1 FROM projects WHERE project_id=? AND last_delivery IS NULL", (mapping.project_id,)
+                    ).fetchone() is not None
+                if (not known or (len(previous) > 1 and mapping.original_path is None)
+                        or owners.get(identity, set()) - {mapping.project_id}):
+                    raise ConnectorError("project source identity changed; preserve the original_path from the first observation")
+                bindings = state.db.execute(
+                    "SELECT project_id,path FROM project_bindings WHERE project_id=? OR path=?",
+                    (mapping.project_id, str(mapping.path)),
+                ).fetchall()
+                if any(row["project_id"] != mapping.project_id for row in bindings):
+                    raise ConnectorError("explicit state migration cannot reassign another project's path")
+                if bindings and bindings[0]["path"] != str(mapping.path):
+                    if not explicit_move or (not previous and bindings[0]["path"] != str(mapping.original_path)):
+                        raise ConnectorError("project identity binding changed; an explicit state migration is required")
+                    state.db.execute("UPDATE project_bindings SET path=? WHERE project_id=?", (str(mapping.path), mapping.project_id))
+                if previous - {identity}:
+                    _recover_identity(state.db, mapping.project_id, external_id)
                 state.db.execute("INSERT OR IGNORE INTO project_bindings VALUES(?,?)", (mapping.project_id, str(mapping.path)))
 
     def collect(self, now: float):
@@ -174,7 +267,7 @@ class Collector(Delivery):
                 report = scan["projects"].get(str(mapping.path))
                 if report is None:
                     report = {"name": mapping.path.name, "status": "Unknown", "reason": "Configured project was not readable in this scan", "scan_status": "unreadable", "items": [], "kept": [], "scan_error": "Project is unreadable or no longer discovered; previous records retained"}
-                payload = {"external_id": self.config.instance_id + ":" + str(mapping.path), "name": report["name"], "path": str(mapping.path), "status": report["status"], "reason": report["reason"],
+                payload = {"external_id": mapping.external_id(self.config.instance_id), "name": report["name"], "path": str(mapping.path), "status": report["status"], "reason": report["reason"],
                            "collected_at": timestamp(now), "scan_status": report["scan_status"], "task_count": len(report["items"])}
                 if report["scan_error"]:
                     payload["scan_error"] = report["scan_error"]
@@ -194,7 +287,7 @@ class Collector(Delivery):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog="once collects one pass and sends one bounded batch per project; exit 2 means durable work remains pending, exit 1 means an error or quarantine requires attention.")
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("command", choices=("once", "watch", "status"))
+    parser.add_argument("command", choices=("once", "watch", "status", "migrate"))
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -205,6 +298,9 @@ def main() -> int:
         with process_lock(config.state_dir):
             state = State(config.state_dir)
             try:
+                if args.command == "migrate":
+                    Collector.bind_projects(config, state, migrate=True)
+                    return 0
                 collector = Collector(config, state, SentryReader(config))
                 stopped = threading.Event()
                 for signum in (signal.SIGTERM, signal.SIGINT):

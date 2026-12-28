@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { api } from "../api/client";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { api, ApiError } from "../api/client";
 import type { PortfolioActivityItem, StreamMessage } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { STREAM_EVENT } from "../stream/StreamContext";
@@ -13,6 +13,7 @@ import {
 } from "./voiceEngine";
 
 export const VOICE_POLL_INTERVAL = 15_000;
+export const VOICE_CONFIG_RETRY_DELAYS = [2_000, 4_000, 8_000, 15_000, 30_000] as const;
 
 interface VoiceContextValue extends VoiceSnapshot {
   setEnabled: (enabled: boolean) => void;
@@ -43,6 +44,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
   const selfActorId = session?.user.id ?? null;
   const { enabled, scope } = snapshot;
+  const retryConfig = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     engine.attach();
@@ -51,15 +53,42 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    void api.voiceConfig(controller.signal)
-      .then((config) => {
-        if (!controller.signal.aborted) engine.setServerConfig(config);
-      })
-      .catch(() => {
-        // Older daemons or transient network errors fall back seamlessly to browser speech.
-      });
-    return () => controller.abort();
+    let timer: number | undefined;
+    let attempt = 0;
+    const loadConfig = () => {
+      retryConfig.current = null;
+      void api.voiceConfig(controller.signal)
+        .then((config) => {
+          if (controller.signal.aborted) return;
+          engine.setServerConfig(config);
+        })
+        .catch((caught) => {
+          if (controller.signal.aborted) return;
+          // Retry network failures, timeouts, rate limits and server errors only.
+          if (caught instanceof ApiError && caught.status < 500 && ![408, 429].includes(caught.status)) {
+            return;
+          }
+          const delay = VOICE_CONFIG_RETRY_DELAYS[Math.min(attempt, VOICE_CONFIG_RETRY_DELAYS.length - 1)]!;
+          attempt += 1;
+          timer = window.setTimeout(loadConfig, delay);
+          retryConfig.current = () => {
+            window.clearTimeout(timer);
+            attempt = 0;
+            loadConfig();
+          };
+        });
+    };
+    loadConfig();
+    return () => {
+      controller.abort();
+      retryConfig.current = null;
+      window.clearTimeout(timer);
+    };
   }, [engine]);
+
+  useEffect(() => {
+    if (enabled) retryConfig.current?.();
+  }, [enabled]);
 
   // Live frames cover the active project immediately while listening.
   useEffect(() => {

@@ -4,7 +4,7 @@ import { api, ApiError } from "../api/client";
 import type { Approval, CoordinationSummary, Page, Project, ProjectOverview, StreamMessage, Task, WorkspaceSnapshot } from "../api/types";
 import { loadAllPages, useCollection } from "../hooks/useCollection";
 import { STREAM_EVENT, STREAM_REFRESH_DELAY, StreamProvider, useStream } from "../stream/StreamContext";
-import { loadPortfolio, loadWorkspace, portfolioSignals, projectRegion, sourceCoverageCurrent, SOURCE_CURRENT_WINDOW_MS, taskWaveId, waveRollups } from "../workspace/data";
+import { loadPortfolio, loadWorkspace, mergePortfolio, portfolioSignals, projectRegion, sourceCoverageCurrent, SOURCE_CURRENT_WINDOW_MS, taskWaveId, waveRollups } from "../workspace/data";
 import { useWorkspace } from "../workspace/useWorkspace";
 import { approval, authenticatedSession, task } from "./fixtures";
 
@@ -296,22 +296,80 @@ describe("authorized portfolio summaries", () => {
   const projects: Project[] = Array.from({ length: 7 }, (_, index) => ({ id: `project_${index}`, name: `Project ${index}`, version: 1, updated_at: "2026-10-13T18:00:00Z", capabilities: ["resource:read"] }));
   const overview = (id: string): ProjectOverview => ({ project_id: id, counts: { task: 81 }, event_cursor: 42, generated_at: "2026-10-13T18:00:00Z" });
 
-  it("preserves zero-task collection metadata without substituting receipt or response time", async () => {
+  it("loads all authorized project overviews in one batched request and preserves zero-task collection metadata", async () => {
     const source = { system: "sentry", last_seen: "2026-10-14T12:00:00Z", last_received_at: "2026-10-14T12:00:00Z",
       last_collected_at: "2026-10-13T16:00:00Z", last_successful_collection_at: "2026-10-13T16:00:00Z", scan_status: "complete" as const,
       project_observation: { external_id: "empty-repo", name: "Source name", path: "Software/empty", status: "active", collected_at: "2026-10-13T16:00:00Z", scan_status: "complete" as const, task_count: 0 } };
     const summary = { ...overview("project_0"), counts: { task: 0 }, sources: [source] };
-    vi.spyOn(api, "overview").mockResolvedValue(summary);
-    const result = await loadPortfolio([projects[0]!], new AbortController().signal);
+    const batch = vi.spyOn(api, "portfolioOverviews").mockResolvedValue({
+      items: {
+        project_0: summary,
+        project_1: overview("project_1"),
+        project_3: overview("wrong"),
+      },
+    });
+    const single = vi.spyOn(api, "overview");
+    const deniedProject: Project = { id: "project_1", name: "Denied", version: 1, updated_at: "2026-10-13T18:00:00Z", capabilities: ["event:read"] };
+    const result = await loadPortfolio([projects[0]!, deniedProject, projects[2]!, projects[3]!], new AbortController().signal);
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(single).not.toHaveBeenCalled();
     expect(result.project_0?.overview).toEqual(summary);
     expect(result.project_0?.project.name).toBe("Project 0");
     expect(result.project_0?.overview?.sources?.[0]).toMatchObject({ last_collected_at: "2026-10-13T16:00:00Z", last_received_at: "2026-10-14T12:00:00Z", project_observation: { task_count: 0 } });
+    expect(result.project_1).toMatchObject({ state: "denied", overview: null });
+    expect(result.project_2).toMatchObject({ state: "error", overview: null });
+    expect(result.project_3).toMatchObject({ state: "error", overview: null });
   });
 
-  it("limits parallel requests and reports actual counts, preserving unknown and denied projects", async () => {
+  it("skips denied projects and stops a cancelled batch before fallback", async () => {
+    const controller = new AbortController();
+    const batch = vi.spyOn(api, "portfolioOverviews").mockRejectedValue(new ApiError({ title: "Missing", status: 404 }));
+    const single = vi.spyOn(api, "overview");
+    const denied = await loadPortfolio([{ ...projects[0]!, capabilities: ["event:read"] }], controller.signal);
+    expect(denied.project_0?.state).toBe("denied");
+    expect(batch).not.toHaveBeenCalled();
+    const pending = loadPortfolio(projects, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(single).not.toHaveBeenCalled();
+  });
+
+  it.each([429, 503])("does not fan out per-project requests on %i", async (status) => {
+    vi.spyOn(api, "portfolioOverviews").mockRejectedValue(new ApiError({ title: "Rate limited", detail: "Slow down", status }));
+    const single = vi.spyOn(api, "overview");
+    const result = await loadPortfolio([projects[0]!, projects[1]!], new AbortController().signal);
+    expect(single).not.toHaveBeenCalled();
+    expect(result.project_0).toMatchObject({ state: "error", overview: null, error: "Slow down" });
+    expect(result.project_1).toMatchObject({ state: "error", overview: null, error: "Slow down" });
+  });
+
+  it("reuses only still-authorized summaries when individual fallback requests fail", async () => {
+    const signal = new AbortController().signal;
+    vi.spyOn(api, "portfolioOverviews")
+      .mockResolvedValueOnce({ items: Object.fromEntries(projects.map(({ id }) => [id, overview(id)])) })
+      .mockRejectedValueOnce(new ApiError({ title: "Missing", status: 404 }));
+    const prior = await loadPortfolio(projects, signal);
+    vi.spyOn(api, "overview")
+      .mockRejectedValueOnce(new ApiError({ title: "Unavailable", status: 503 }))
+      .mockRejectedValueOnce(new ApiError({ title: "Rate limited", status: 429 }))
+      .mockRejectedValueOnce(new ApiError({ title: "Denied", status: 403 }))
+      .mockResolvedValueOnce(overview("wrong"));
+    const reduced = { ...projects[1]!, capabilities: ["overview:read"] };
+    const next = await loadPortfolio([projects[0]!, reduced, projects[2]!, projects[3]!], signal);
+    const merged = mergePortfolio(prior, next);
+    expect(merged.project_0?.overview).toEqual(overview("project_0"));
+    expect(merged.project_1?.overview).toBeNull();
+    expect(merged.project_2?.overview).toBeNull();
+    expect(merged.project_3?.overview).toBeNull();
+    expect(merged.project_4).toBeUndefined();
+  });
+
+  it("falls back to bounded parallel requests on 404 and preserves unknown and denied projects", async () => {
+    vi.spyOn(api, "portfolioOverviews").mockRejectedValue(new ApiError({ title: "Not found", status: 404 }));
     const pending = projects.map(() => deferred<ProjectOverview>());
     const load = vi.spyOn(api, "overview").mockImplementation((id) => pending[Number(id.split("_")[1])]!.promise);
     const loading = loadPortfolio(projects, new AbortController().signal);
+    await Promise.resolve();
     expect(load).toHaveBeenCalledTimes(4);
     pending[0]!.resolve(overview("project_0"));
     pending[1]!.reject(new ApiError({ title: "Forbidden", status: 403 }));
@@ -331,11 +389,13 @@ describe("authorized portfolio summaries", () => {
     expect(Object.keys(result)).toHaveLength(7);
   });
 
-  it("stops queued portfolio work when cancelled", async () => {
+  it("stops queued portfolio fallback work when cancelled", async () => {
+    vi.spyOn(api, "portfolioOverviews").mockRejectedValue(new ApiError({ title: "Not found", status: 404 }));
     const first = deferred<ProjectOverview>();
     const load = vi.spyOn(api, "overview").mockReturnValue(first.promise);
     const controller = new AbortController();
     const loading = loadPortfolio(projects, controller.signal);
+    await Promise.resolve();
     controller.abort();
     first.resolve(overview("project_0"));
     await expect(loading).rejects.toMatchObject({ name: "AbortError" });

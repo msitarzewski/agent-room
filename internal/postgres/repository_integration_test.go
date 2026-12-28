@@ -1336,6 +1336,18 @@ func TestRepositoryCommandEventProjectionRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			batch, err := repo.PortfolioOverviews(ctx, map[string]app.Actor{
+				project:     {Capabilities: map[string]struct{}{"resource:read": {}}},
+				"project-1": {Capabilities: map[string]struct{}{"overview:read": {}}},
+			})
+			if err != nil || len(batch[project]["sources"].([]app.WorkspaceSource)) != 2 {
+				t.Fatalf("missing batched source reports: %+v err=%v", batch, err)
+			}
+			for _, source := range batch["project-1"]["sources"].([]app.WorkspaceSource) {
+				if source.System == "github" {
+					t.Fatal("batched source leaked across projects")
+				}
+			}
 			if len(overview["sources"].([]app.WorkspaceSource)) != 2 {
 				t.Fatal("overview omitted source")
 			}
@@ -1417,6 +1429,56 @@ func TestRepositoryCommandEventProjectionRoundTrip(t *testing.T) {
 		}
 	})
 
+	t.Run("portfolio overviews omit only the project with malformed data", func(t *testing.T) {
+		const first, last = "overview-a", "overview-z"
+		cursors := map[string]int64{}
+		for _, id := range []string{first, last} {
+			if _, err := repo.EnsureProject(ctx, id, id); err != nil {
+				t.Fatal(err)
+			}
+			result, err := service.Create(ctx, actor, domain.ResourceTask, id, "create-"+id, task, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cursors[id] = result.Event.Cursor
+		}
+		for _, tc := range []struct{ id, kind, document string }{
+			{"overview-b", "task", `{"title":42}`},
+			{"overview-c", "project", `{"source_observation":{"task_count":"bad"}}`},
+			{"overview-d", "project", `{"source_last_successful_collection_at":"bad"}`},
+		} {
+			if _, err := repo.EnsureProject(ctx, tc.id, tc.id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.Pool().Exec(ctx, `INSERT INTO resources(project_id,kind,id,version,document,created_at,updated_at,source_system)
+				VALUES($1,$2,$1,1,$3,now(),now(),'sentry')`, tc.id, tc.kind, tc.document); err != nil {
+				t.Fatal(err)
+			}
+			if tc.kind == "project" {
+				// The second source must not bring a failed project back into the batch.
+				if _, err := repo.Pool().Exec(ctx, `INSERT INTO source_receipts(project_id,source_system,last_received_at,last_collected_at)
+					VALUES($1,'sentry',now(),now()),($1,'worker',now(),now())`, tc.id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := repo.Workspace(ctx, tc.id); err == nil {
+					t.Fatalf("workspace silently omitted unreadable sources for %s", tc.id)
+				}
+			}
+			batch, err := service.PortfolioOverviews(ctx, map[string]app.Actor{first: actor, tc.id: actor, last: actor})
+			if err != nil || len(batch) != 2 || batch[tc.id] != nil {
+				t.Fatalf("expected only %s omitted, batch=%+v err=%v", tc.id, batch, err)
+			}
+			for id, cursor := range cursors {
+				if batch[id]["event_cursor"] != cursor || batch[id]["counts"].(map[string]int64)["task"] != 1 {
+					t.Fatalf("incorrect overview for %s: %+v", id, batch[id])
+				}
+			}
+			if _, err := service.Overview(ctx, actor, tc.id); err == nil {
+				t.Fatalf("single overview silently ignored malformed data for %s", tc.id)
+			}
+		}
+	})
+
 	t.Run("portfolio activity excludes heartbeats, respects coordination visibility, and paginates", func(t *testing.T) {
 		p1, p2 := "portfolio-act-1", "portfolio-act-2"
 		if _, err := repo.EnsureProject(ctx, p1, "Portfolio One"); err != nil {
@@ -1487,6 +1549,60 @@ func TestRepositoryCommandEventProjectionRoundTrip(t *testing.T) {
 		if !seen[ev1.Event.ID] || !seen[privReq.Event.ID] || !seen[chatRes.Event.ID] {
 			t.Fatalf("missing expected events in operator page: %+v", opPage.Items)
 		}
+
+		// Batched PortfolioOverviews returns consistent summaries across authorized projects
+		// and hides coordination_request counts for actors without resource:read.
+		if emptyOverviews, err := repo.PortfolioOverviews(ctx, map[string]app.Actor{}); err != nil || len(emptyOverviews) != 0 {
+			t.Fatalf("empty PortfolioOverviews=%+v err=%v", emptyOverviews, err)
+		}
+		limitedOverviews, err := service.PortfolioOverviews(ctx, map[string]app.Actor{
+			p1: {ID: "u-limited", Capabilities: map[string]struct{}{"overview:read": {}, "coordination:read": {}}},
+			p2: {ID: "u-limited", Capabilities: map[string]struct{}{"event:read": {}}},
+		})
+		if err != nil {
+			t.Fatalf("limited PortfolioOverviews failed: %v", err)
+		}
+		if len(limitedOverviews) != 1 || limitedOverviews[p1] == nil || limitedOverviews[p2] != nil {
+			t.Fatalf("unexpected limited overviews keys: %+v", limitedOverviews)
+		}
+		if _, present := limitedOverviews[p1]["counts"].(map[string]int64)["coordination_request"]; present {
+			t.Fatal("coordination_request count leaked to a non-recipient")
+		}
+		if summary := limitedOverviews[p1]["coordination"].(app.CoordinationSummary); summary.Complete || len(summary.Items) != 0 || summary.Counts.Requests != 0 {
+			t.Fatalf("private coordination leaked: %+v", summary)
+		}
+		// An account in another project must not replace the local agent's display name.
+		if _, err := repo.Pool().Exec(ctx, `INSERT INTO user_accounts(id,username,display_name,capabilities) VALUES('agent_a','portfolio-user','Other project user','{}')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.Pool().Exec(ctx, `INSERT INTO project_memberships(project_id,user_id,capabilities) VALUES($1,'agent_a',ARRAY['overview:read'])`, p2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.EnsureProject(ctx, "portfolio-empty", "Empty"); err != nil {
+			t.Fatal(err)
+		}
+		opOverviews, err := service.PortfolioOverviews(ctx, map[string]app.Actor{p1: op, p2: op, "portfolio-empty": op})
+		if err != nil {
+			t.Fatalf("operator PortfolioOverviews failed: %v", err)
+		}
+		empty := opOverviews["portfolio-empty"]
+		if len(opOverviews) != 3 || empty == nil || empty["event_cursor"] != int64(0) || empty["sources"].([]app.WorkspaceSource) == nil ||
+			empty["coordination"].(app.CoordinationSummary).Items == nil || empty["generated_at"] != opOverviews[p1]["generated_at"] {
+			t.Fatalf("unexpected empty project or inconsistent batch timestamp: %+v", empty)
+		}
+		if items := opOverviews[p1]["coordination"].(app.CoordinationSummary).Items; len(items) != 1 || items[0].OwnerName != "Agent A" || items[0].RecipientName != "Agent B" {
+			t.Fatalf("incorrect project attribution: %+v", items)
+		}
+		if counts, _ := opOverviews[p1]["counts"].(map[string]int64); counts["coordination_request"] < 1 || counts["evidence"] < 1 {
+			t.Fatalf("missing expected p1 counts in batched overview: %+v", counts)
+		}
+		if counts, _ := opOverviews[p2]["counts"].(map[string]int64); counts["chat_message"] < 1 {
+			t.Fatalf("missing expected p2 counts in batched overview: %+v", counts)
+		}
+		if cursor, _ := opOverviews[p1]["event_cursor"].(int64); cursor < privReq.Event.Cursor {
+			t.Fatalf("expected p1 event_cursor >= %d, got %d", privReq.Event.Cursor, cursor)
+		}
+
 	})
 
 }

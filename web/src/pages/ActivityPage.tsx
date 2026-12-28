@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { api } from "../api/client";
-import type { PortfolioActivityItem, PortfolioActivityWindow, ProjectOverview } from "../api/types";
+import type { PortfolioActivityItem, PortfolioActivityWindow, StreamMessage } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { Freshness, PageHeader, RelativeTime, StatusPill } from "../components/Common";
 import { VoiceWaveform } from "../components/VoiceWaveform";
@@ -12,12 +12,13 @@ import {
   speakerName,
   VOICE_QUEUE_LIMIT,
 } from "../voice/voiceEngine";
-import { portfolioRegions, projectRegion, type PortfolioRegion } from "../workspace/data";
+import { loadPortfolio, mergePortfolio, OVERVIEW_REFRESH_MS, portfolioRegions, projectRegion, type PortfolioEntry, type PortfolioRegion } from "../workspace/data";
 
 type ActivityBucketKind = "chat" | "evidence" | "tasks" | "escalations";
 
 const WINDOWS: PortfolioActivityWindow[] = ["24h", "7d", "30d"];
 const ACTIVITY_REFRESH_MS = 15_000;
+const STREAM_REFRESH_MS = 1_000;
 const ACTIVITY_FETCH_LIMIT = 200;
 
 interface TimeBucket {
@@ -80,12 +81,11 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
   );
   const [windowKey, setWindowKey] = useState<PortfolioActivityWindow>("24h");
   const [items, setItems] = useState<PortfolioActivityItem[]>([]);
-  const [overviews, setOverviews] = useState<Record<string, ProjectOverview>>({});
+  const [overviews, setOverviews] = useState<Record<string, PortfolioEntry>>({});
   const [error, setError] = useState<string | null>(null);
   const [loadedAt, setLoadedAt] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const controllerRef = useRef<AbortController | null>(null);
-  const windowRef = useRef<PortfolioActivityWindow>(windowKey);
+  const refreshActivity = useRef<(() => void) | null>(null);
 
   const syncStageQuery = useCallback((active: boolean) => {
     if (typeof window === "undefined") return;
@@ -122,57 +122,86 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
     };
   }, [stageMode, exitStage]);
 
-  const loadActivity = useCallback((nextWindow: PortfolioActivityWindow) => {
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    setError(null);
-    void api.portfolioActivity(nextWindow, ACTIVITY_FETCH_LIMIT, controller.signal)
-      .then((page) => {
-        if (controller.signal.aborted) return;
-        setItems(page.items);
-        setLoadedAt(new Date().toISOString());
-        setNowMs(Date.now());
-      })
-      .catch((caught) => {
-        if (controller.signal.aborted) return;
-        setError(caught instanceof Error ? caught.message : "Unable to load portfolio activity.");
-      });
-  }, []);
-
   useEffect(() => {
-    windowRef.current = windowKey;
     if (projects.length === 0) {
       setItems([]);
       return;
     }
-    loadActivity(windowKey);
-    const timer = window.setInterval(() => loadActivity(windowRef.current), ACTIVITY_REFRESH_MS);
-    const onStream = () => loadActivity(windowRef.current);
+    const controller = new AbortController();
+    let loading = false;
+    let queued = false;
+    let streamTimer: number | undefined;
+    const refresh = () => {
+      // A poll or manual refresh also covers any pending stream notifications.
+      window.clearTimeout(streamTimer);
+      streamTimer = undefined;
+      if (loading) {
+        queued = true;
+        return;
+      }
+      loading = true;
+      setError(null);
+      void api.portfolioActivity(windowKey, ACTIVITY_FETCH_LIMIT, controller.signal)
+        .then((page) => {
+          if (controller.signal.aborted) return;
+          setItems(page.items);
+          setLoadedAt(new Date().toISOString());
+          setNowMs(Date.now());
+        })
+        .catch((caught) => {
+          if (controller.signal.aborted) return;
+          setError(caught instanceof Error ? caught.message : "Unable to load portfolio activity.");
+        })
+        .finally(() => {
+          loading = false;
+          if (queued && !controller.signal.aborted) {
+            queued = false;
+            refresh();
+          }
+        });
+    };
+    refreshActivity.current = refresh;
+    refresh();
+    const timer = window.setInterval(refresh, ACTIVITY_REFRESH_MS);
+    const onStream = (event: Event) => {
+      const frameType = (event as CustomEvent<StreamMessage | undefined>).detail?.type;
+      if (frameType === "heartbeat" || frameType === "stream_connected" || queued || streamTimer !== undefined) return;
+      streamTimer = window.setTimeout(refresh, STREAM_REFRESH_MS);
+    };
     window.addEventListener(STREAM_EVENT, onStream);
     return () => {
-      controllerRef.current?.abort();
+      refreshActivity.current = null;
+      controller.abort();
       window.clearInterval(timer);
+      window.clearTimeout(streamTimer);
       window.removeEventListener(STREAM_EVENT, onStream);
     };
-  }, [windowKey, projects.length, loadActivity]);
+  }, [windowKey, projects]);
 
   useEffect(() => {
-    if (projects.length === 0) return;
+    if (projects.length === 0) {
+      setOverviews({});
+      return;
+    }
     const controller = new AbortController();
-    void Promise.allSettled(
-      projects.map(async (project) => [project.id, await api.overview(project.id, controller.signal)] as const),
-    ).then((results) => {
-      if (controller.signal.aborted) return;
-      const next: Record<string, ProjectOverview> = {};
-      for (const result of results) {
-        if (result.status === "fulfilled") {
-          next[result.value[0]] = result.value[1];
+    let timer: number | undefined;
+    const refresh = () => {
+      void loadPortfolio(projects, controller.signal).then((entries) => {
+        if (controller.signal.aborted) return;
+        setOverviews((previous) => mergePortfolio(previous, entries));
+        // Schedule after completion so slow batches never overlap.
+        if (Object.values(entries).some((entry) => entry.state !== "denied")) {
+          timer = window.setTimeout(refresh, OVERVIEW_REFRESH_MS);
         }
-      }
-      setOverviews(next);
-    });
-    return () => controller.abort();
+      }).catch(() => {
+        // Abort on unmount or a changed project list.
+      });
+    };
+    refresh();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
   }, [projects]);
 
   const buckets = useMemo(() => buildBuckets(items, windowKey, nowMs), [items, windowKey, nowMs]);
@@ -223,7 +252,7 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
     () => portfolioRegions.reduce<Record<PortfolioRegion, number>>(
       (counts, region) => ({
         ...counts,
-        [region.id]: projects.filter((p) => projectRegion(overviews[p.id], nowMs) === region.id).length,
+        [region.id]: projects.filter((p) => projectRegion(overviews[p.id]?.overview, nowMs) === region.id).length,
       }),
       { coordination: 0, work: 0, quiet: 0, unknown: 0 },
     ),
@@ -346,7 +375,7 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
           <div>
             <strong>Unable to refresh telemetry</strong>
             <p>{error}</p>
-            <button className="button button--secondary" type="button" onClick={() => loadActivity(windowKey)}>
+            <button className="button button--secondary" type="button" onClick={() => refreshActivity.current?.()}>
               Try again
             </button>
           </div>
@@ -537,6 +566,9 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
                   );
                 })}
               </div>
+              {Object.values(overviews).some((entry) => entry.transient) && (
+                <p className="muted" role="status">Project summaries could not refresh. Retrying in one minute.</p>
+              )}
               <div className="coverage-grid">
                 {portfolioRegions.map((region) => (
                   <div key={region.id} className="coverage-item">
@@ -630,7 +662,7 @@ export function ActivityPage({ navigate }: { navigate: (to: string) => void }) {
             <button
               className="button button--secondary"
               type="button"
-              onClick={() => loadActivity(windowKey)}
+              onClick={() => refreshActivity.current?.()}
             >
               Refresh
             </button>

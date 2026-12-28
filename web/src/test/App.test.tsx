@@ -4,10 +4,10 @@ import { axe } from "jest-axe";
 import { vi } from "vitest";
 import { App } from "../App";
 import { AuthProvider, safeLoginReturnTo } from "../auth/AuthContext";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type { PortfolioActivityItem, Project, ProjectBrief, SemanticEvent } from "../api/types";
-import { STREAM_REFRESH_DELAY } from "../stream/StreamContext";
-import { VOICE_POLL_INTERVAL } from "../voice/VoiceContext";
+import { STREAM_EVENT, STREAM_REFRESH_DELAY } from "../stream/StreamContext";
+import { VOICE_CONFIG_RETRY_DELAYS, VOICE_POLL_INTERVAL } from "../voice/VoiceContext";
 import { VOICE_STORAGE_KEY } from "../voice/voiceEngine";
 import { installSpeech } from "./speech";
 import {
@@ -90,6 +90,16 @@ function mockApi(options: FetchOptions = {}) {
         items: scopedProject ? items.filter((item) => item.project_id === scopedProject) : items,
         since: semanticEvent.occurred_at,
       }));
+    }
+    if (url.pathname === "/api/v1/portfolio/overviews") {
+      const targetProjects = options.projects ?? [{ id: "project_alpha", name: "Agent Room", version: 1, updated_at: semanticEvent.occurred_at, capabilities: ["*"] }];
+      const items = Object.fromEntries(
+        targetProjects.map((project) => [
+          project.id,
+          { project_id: project.id, counts: { task: 1 }, event_cursor: semanticEvent.cursor, generated_at: semanticEvent.occurred_at, sources: [] },
+        ]),
+      );
+      return Promise.resolve(Response.json({ items }));
     }
     if (url.pathname === "/api/v1/events") {
       const query = url.searchParams.get("q")?.toLowerCase() ?? "";
@@ -1031,7 +1041,7 @@ describe("Agent Room application", () => {
       { id: "project_alpha", name: "Agent Room", version: 1, updated_at: semanticEvent.occurred_at, capabilities: ["*"] },
       { id: "project_beta", name: "Beta", version: 1, updated_at: semanticEvent.occurred_at, capabilities: ["*"] },
     ];
-    await renderPath("/tasks", { projects: projectList });
+    const { calls } = await renderPath("/tasks", { projects: projectList });
     expect(await screen.findByRole("heading", { name: "Tasks & review" })).toBeInTheDocument();
     const brandLink = screen.getByRole("link", { name: /Agent Room/i });
     expect(brandLink).toHaveAttribute("href", "/portfolio");
@@ -1042,10 +1052,14 @@ describe("Agent Room application", () => {
     expect(brandLink).toHaveAttribute("aria-current", "page");
     expect(screen.getByLabelText("Project")).toHaveValue("__portfolio__");
 
+    const beforeFocus = calls.length;
     await user.selectOptions(screen.getByLabelText("Project"), "project_beta");
     expect(await screen.findByRole("heading", { level: 1, name: "Beta" })).toBeInTheDocument();
     expect(window.location.pathname).toBe("/workspace");
     expect(window.location.search).toBe("?project=project_beta");
+    await waitFor(() => expect(calls.slice(beforeFocus).some((call) =>
+      call.url === "/api/v1/overview" && call.params.get("project_id") === "project_beta")).toBe(true));
+    expect(calls.slice(beforeFocus).some((call) => call.url === "/api/v1/portfolio/overviews")).toBe(false);
     expect(screen.getByLabelText("Project")).toHaveValue("project_beta");
 
     await user.selectOptions(screen.getByLabelText("Project"), "__portfolio__");
@@ -1333,8 +1347,11 @@ describe("Agent Room application", () => {
           actor_id: "agent_codex", occurred_at: nowIso, summary: "202 tests verified cleanly.",
         },
       ];
-      const { container } = await renderPath("/activity", { projects: projectList, portfolioActivity: feed });
+      const { container, calls } = await renderPath("/activity", { projects: projectList, portfolioActivity: feed });
       expect(await screen.findByRole("heading", { name: "Activity dashboard" })).toBeInTheDocument();
+      // Uses the single batched portfolio overviews endpoint instead of N+1 per-project overview requests.
+      expect(calls.filter((call) => call.url === "/api/v1/portfolio/overviews")).toHaveLength(1);
+      expect(calls.filter((call) => call.url === "/api/v1/overview")).toHaveLength(0);
       expect(screen.getByLabelText("Project")).toHaveValue("__portfolio__");
       expect(screen.getByRole("region", { name: "Live voice stage" })).toBeInTheDocument();
       expect(screen.getByRole("region", { name: "Activity rhythm" })).toBeInTheDocument();
@@ -1374,6 +1391,211 @@ describe("Agent Room application", () => {
       expect(screen.getByRole("button", { name: "All projects", pressed: true })).toBeInTheDocument();
       expect((await axe(container)).violations).toEqual([]);
     } finally {
+      cleanup();
+      speech.restore();
+    }
+  });
+
+  it("keeps portfolio summaries through a 503 but clears missing and denied entries", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const batch = vi.spyOn(api, "portfolioOverviews");
+      await renderPath("/portfolio");
+      const summary = /Agent Room.*1 tasks/;
+      await screen.findByRole("button", { name: summary });
+      batch.mockRejectedValueOnce(new ApiError({ status: 503, title: "Unavailable" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByRole("button", { name: summary })).toBeInTheDocument();
+      expect(screen.getByText(/Showing previous results/)).toBeInTheDocument();
+      batch.mockResolvedValueOnce({ items: {} });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByText("Summary unavailable")).toBeInTheDocument();
+      expect(screen.queryByText(/Showing previous results/)).not.toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByRole("button", { name: summary })).toBeInTheDocument();
+      batch.mockRejectedValueOnce(new ApiError({ status: 403, title: "Denied" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByText("Summary access restricted")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers Activity coverage after a 429 and retains it during a failed refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const batch = vi.spyOn(api, "portfolioOverviews")
+        .mockRejectedValueOnce(new ApiError({ status: 429, title: "Rate limited" }))
+        .mockResolvedValueOnce({ items: { project_alpha: {
+          project_id: "project_alpha", counts: { task: 1 }, event_cursor: 42, generated_at: semanticEvent.occurred_at,
+          coordination: {
+            complete: true, truncated: false, items: [],
+            counts: { running_work: 1, agent_presence: 0, unfinished_tasks: 1, blocked_tasks: 0, canonical_blocked_tasks: 0, source_blocked_tasks: 0, requests: 0, reviews: 0, human_escalations: 0, human_approvals: 0 },
+          },
+        } } })
+        .mockRejectedValueOnce(new ApiError({ status: 503, title: "Unavailable" }))
+        .mockRejectedValueOnce(new ApiError({ status: 403, title: "Forbidden" }));
+      await renderPath("/activity");
+      await screen.findByText(/Retrying in one minute/);
+      await act(async () => { await vi.advanceTimersByTimeAsync(55_000); });
+      expect(batch).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(screen.getByRole("img", { name: /1 active, 0 quiet, 0 unknown/ })).toBeInTheDocument();
+      expect(screen.queryByText(/Retrying in one minute/)).not.toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByRole("img", { name: /1 active, 0 quiet, 0 unknown/ })).toBeInTheDocument();
+      expect(screen.getByText(/Retrying in one minute/)).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(batch).toHaveBeenCalledTimes(4);
+      expect(screen.getByRole("img", { name: /0 active, 0 quiet, 1 unknown/ })).toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("finishes a slow Activity load and coalesces bursts into one follow-up", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let finish!: () => void;
+      const slow = new Promise<void>((resolve) => { finish = resolve; });
+      const feed = vi.spyOn(api, "portfolioActivity").mockImplementationOnce(async () => {
+        await slow;
+        return { items: [] };
+      });
+      await renderPath("/activity");
+      await screen.findByRole("heading", { name: "Activity dashboard" });
+      const signal = feed.mock.calls[0]![2]!;
+      for (let i = 0; i < 6; i++) {
+        window.dispatchEvent(new CustomEvent(STREAM_EVENT, { detail: { type: "task.updated" } }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      }
+      expect(signal.aborted).toBe(false);
+      expect(feed).toHaveBeenCalledTimes(1);
+      await act(async () => { finish(); await slow; });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(feed).toHaveBeenCalledTimes(2);
+      cleanup();
+      expect(feed.mock.calls[1]![2]!.aborted).toBe(true);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores stream lifecycle noise and refreshes during sustained activity", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { calls } = await renderPath("/activity");
+      await screen.findByRole("heading", { name: "Activity dashboard" });
+      const requests = () => calls.filter((call) => call.url === "/api/v1/portfolio/activity").length;
+      const send = (type: string) => window.dispatchEvent(new CustomEvent(STREAM_EVENT, { detail: { type } }));
+      const initial = requests();
+      send("heartbeat");
+      send("stream_connected");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+      expect(requests()).toBe(initial);
+      send("task.created");
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      send("task.updated");
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      expect(requests()).toBe(initial + 1);
+      send("task.updated");
+      cleanup();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+      expect(requests()).toBe(initial + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([403, 404])("stops voice config retries on %i even when listening starts", async (status) => {
+    const speech = installSpeech();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const cfg = vi.spyOn(api, "voiceConfig").mockRejectedValue(new ApiError({ title: "Unavailable", status }));
+      await renderPath("/");
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.click(await screen.findByRole("button", { name: "Listen" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_CONFIG_RETRY_DELAYS[1]); });
+      expect(cfg).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+      speech.restore();
+    }
+  });
+
+  it("retries a transient voice error immediately when listening starts without duplicating the timer", async () => {
+    const speech = installSpeech();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const cfg = vi.spyOn(api, "voiceConfig")
+        .mockRejectedValueOnce(new ApiError({ title: "Offline", status: 503 }))
+        .mockResolvedValue({ enabled: false, voices: [], format: "" });
+      await renderPath("/");
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.click(await screen.findByRole("button", { name: "Listen" }));
+      expect(cfg).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_CONFIG_RETRY_DELAYS[1]); });
+      expect(cfg).toHaveBeenCalledTimes(2);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+      speech.restore();
+    }
+  });
+
+  it("cancels pending voice configuration retries on unmount", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const cfg = vi.spyOn(api, "voiceConfig").mockRejectedValue(new Error("Offline"));
+      await renderPath("/");
+      await waitFor(() => expect(cfg).toHaveBeenCalledTimes(1));
+      cleanup();
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_CONFIG_RETRY_DELAYS[1]); });
+      expect(cfg).toHaveBeenCalledTimes(1);
+      expect(cfg.mock.calls[0]?.[0]?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers server Neural TTS after a transient 429 on /api/v1/voice/config", async () => {
+    const speech = installSpeech();
+    const prevAudioContext = (window as unknown as { AudioContext?: unknown }).AudioContext;
+    class MockAudioContext {
+      state = "running";
+      destination = {};
+      createBuffer = () => ({});
+      createBufferSource = () => ({ buffer: null, connect: vi.fn(), start: vi.fn(), stop: vi.fn(), onended: null });
+      resume = () => Promise.resolve();
+    }
+    (window as unknown as { AudioContext?: unknown }).AudioContext = MockAudioContext;
+    window.localStorage.setItem(VOICE_STORAGE_KEY, JSON.stringify({ enabled: true, mode: "decisions", scope: "all", enginePreference: "auto" }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const cfg = vi.spyOn(api, "voiceConfig")
+        .mockRejectedValueOnce(new ApiError({ title: "Request rate exceeded", status: 429 }))
+        .mockResolvedValue({ enabled: true, voices: ["Harper", "Preston", "Juniper"], format: "mp3" });
+      await renderPath("/activity");
+      expect(await screen.findByRole("heading", { name: "Activity dashboard" })).toBeInTheDocument();
+      await waitFor(() => expect(cfg).toHaveBeenCalledTimes(1));
+      // Before retry succeeds, Neural TTS is not yet active and the stage falls back to Browser voice.
+      expect(screen.getByText("Browser voice")).toBeInTheDocument();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_CONFIG_RETRY_DELAYS[0]); });
+      await waitFor(() => expect(cfg).toHaveBeenCalledTimes(2));
+      expect(await screen.findByText("Neural TTS")).toBeInTheDocument();
+
+      // Once loaded, no further background config retries run.
+      await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_CONFIG_RETRY_DELAYS[1] * 2); });
+      expect(cfg).toHaveBeenCalledTimes(2);
+    } finally {
+      window.localStorage.removeItem(VOICE_STORAGE_KEY);
+      (window as unknown as { AudioContext?: unknown }).AudioContext = prevAudioContext;
+      vi.useRealTimers();
       cleanup();
       speech.restore();
     }

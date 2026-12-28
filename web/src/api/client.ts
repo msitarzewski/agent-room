@@ -15,6 +15,7 @@ import type {
   PageCursor,
   PortfolioActivityPage,
   PortfolioActivityWindow,
+  PortfolioOverviewPage,
   Problem,
   Project,
   ProjectBrief,
@@ -142,6 +143,13 @@ export const api = {
       ...(value ?? {}),
       items: Array.isArray(value?.items) ? value.items : [],
     };
+  },
+  portfolioOverviews: async (signal?: AbortSignal) => {
+    const value = await request<PortfolioOverviewPage | null>("/portfolio/overviews", { signal });
+    const items = value && typeof value.items === "object" && value.items !== null && !Array.isArray(value.items)
+      ? value.items
+      : {};
+    return { items };
   },
   overview: (projectId: string, signal?: AbortSignal) =>
     request<ProjectOverview>(`/overview${projectQuery(projectId)}`, { signal }),

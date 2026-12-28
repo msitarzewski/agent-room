@@ -376,6 +376,30 @@ func (s *Service) Overview(ctx context.Context, actor Actor, projectID string) (
 	return s.repo.Overview(ctx, projectID)
 }
 
+func (s *Service) PortfolioOverviews(ctx context.Context, actors map[string]Actor) (map[string]map[string]any, error) {
+	readable := make(map[string]Actor, len(actors))
+	for projectID, actor := range actors {
+		if actor.Can("overview:read") || actor.Can("resource:read") {
+			readable[projectID] = actor
+		}
+	}
+	if len(readable) == 0 {
+		return map[string]map[string]any{}, nil
+	}
+	if provider, ok := s.repo.(PortfolioOverviewsRepository); ok {
+		return provider.PortfolioOverviews(ctx, readable)
+	}
+	out := make(map[string]map[string]any, len(readable))
+	for projectID, actor := range readable {
+		value, err := s.Overview(ctx, actor, projectID)
+		if err != nil {
+			return nil, err
+		}
+		out[projectID] = value
+	}
+	return out, nil
+}
+
 func (s *Service) Brief(ctx context.Context, actor Actor, projectID string, after int64) (map[string]any, error) {
 	if !actor.Can("overview:read") && !actor.Can("resource:read") {
 		return nil, ErrDenied

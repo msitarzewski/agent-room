@@ -1,4 +1,5 @@
 import { api, ApiError } from "../api/client";
+import { hasCapability } from "../components/Common";
 import type { Approval, CoordinationItem, Project, ProjectOverview, SourceFreshness, Task, WorkspaceSnapshot } from "../api/types";
 
 /** A snapshot is one server-side read boundary, never a mix of collection pages. */
@@ -119,10 +120,45 @@ export interface PortfolioEntry {
   overview: ProjectOverview | null;
   state: "ready" | "error" | "denied";
   error: string | null;
+  transient?: boolean;
 }
 
-/** Authorized projects only. Missing counts stay unknown until their request succeeds. */
-export async function loadPortfolio(
+export const OVERVIEW_REFRESH_MS = 60_000;
+
+function failedOverview(project: Project, caught: unknown): PortfolioEntry {
+  const status = caught instanceof ApiError ? caught.status : undefined;
+  return {
+    project, overview: null,
+    state: status === 401 || status === 403 ? "denied" : "error",
+    error: caught instanceof Error ? caught.message : "Unable to load project summary.",
+    transient: status === 429 || (status !== undefined && status >= 500) || caught instanceof TypeError,
+  };
+}
+
+/** Only reuse a summary across temporary failures with unchanged access. */
+export function mergePortfolio(
+  previous: Record<string, PortfolioEntry>,
+  next: Record<string, PortfolioEntry>,
+): Record<string, PortfolioEntry> {
+  return Object.fromEntries(Object.entries(next).map(([id, entry]) => {
+    const prior = previous[id];
+    if (entry.transient && prior?.overview?.project_id === id &&
+      prior.project.capabilities.every((cap) => entry.project.capabilities.includes(cap))) {
+      return [id, { ...entry, overview: prior.overview }];
+    }
+    return [id, entry];
+  }));
+}
+
+function canReadOverview(project: Project): boolean {
+  return hasCapability(project.capabilities, "overview:read") || hasCapability(project.capabilities, "resource:read");
+}
+
+function deniedOverview(project: Project): PortfolioEntry {
+  return { project, overview: null, state: "denied", error: "Project overview access is denied." };
+}
+
+async function loadPortfolioPerProject(
   projects: readonly Project[],
   signal: AbortSignal,
 ): Promise<Record<string, PortfolioEntry>> {
@@ -133,6 +169,10 @@ export async function loadPortfolio(
       signal.throwIfAborted();
       const project = projects[next++];
       if (!project) return;
+      if (!canReadOverview(project)) {
+        entries.push([project.id, deniedOverview(project)]);
+        continue;
+      }
       let entry: PortfolioEntry;
       try {
         const overview = await api.overview(project.id, signal);
@@ -141,11 +181,7 @@ export async function loadPortfolio(
         entry = { project, overview, state: "ready", error: null };
       } catch (caught) {
         signal.throwIfAborted();
-        entry = {
-          project, overview: null,
-          state: caught instanceof ApiError && [401, 403].includes(caught.status) ? "denied" : "error",
-          error: caught instanceof Error ? caught.message : "Unable to load project summary.",
-        };
+        entry = failedOverview(project, caught);
       }
       entries.push([project.id, entry]);
     }
@@ -153,4 +189,39 @@ export async function loadPortfolio(
   await Promise.all(Array.from({ length: Math.min(4, projects.length) }, () => worker()));
   signal.throwIfAborted();
   return Object.fromEntries(entries);
+}
+
+/** Only portfolio views fetch the entire directory. Older servers fall back on 404. */
+export async function loadPortfolio(
+  projects: readonly Project[],
+  signal: AbortSignal,
+  scope: "portfolio" | "project" = "portfolio",
+): Promise<Record<string, PortfolioEntry>> {
+  signal.throwIfAborted();
+  if (scope === "project") return loadPortfolioPerProject(projects, signal);
+  if (!projects.some(canReadOverview)) return Object.fromEntries(projects.map((p) => [p.id, deniedOverview(p)]));
+  try {
+    const page = await api.portfolioOverviews(signal);
+    signal.throwIfAborted();
+    const entries: [string, PortfolioEntry][] = projects.map((project) => {
+      if (!canReadOverview(project)) return [project.id, deniedOverview(project)];
+      const overview = page.items[project.id];
+      if (!overview) {
+        return [project.id, { project, overview: null, state: "error", error: "Unable to load project summary." }];
+      }
+      if (overview.project_id !== project.id) {
+        return [project.id, { project, overview: null, state: "error", error: "The overview response has an incorrect project scope." }];
+      }
+      return [project.id, { project, overview, state: "ready", error: null }];
+    });
+    return Object.fromEntries(entries);
+  } catch (caught) {
+    signal.throwIfAborted();
+    if (caught instanceof ApiError && caught.status === 404) {
+      return loadPortfolioPerProject(projects, signal);
+    }
+    return Object.fromEntries(
+      projects.map((project) => [project.id, canReadOverview(project) ? failedOverview(project, caught) : deniedOverview(project)]),
+    );
+  }
 }
