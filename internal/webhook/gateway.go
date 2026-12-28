@@ -41,6 +41,7 @@ const (
 	StandardSignatureHeader = "webhook-signature"
 
 	sendTimeout  = 10 * time.Second
+	maxURLLength = 2048
 	secretPrefix = "whsec_"
 	sealingInfo  = "agent-room webhook signing secret v1"
 )
@@ -118,14 +119,18 @@ func ParseOrigin(value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if parsed.Path != "" && parsed.Path != "/" {
+	if parsed.Path != "/" {
 		return "", app.Invalid("webhook origin must not contain a path")
 	}
-	return canonicalOrigin(parsed), nil
+	return originOf(parsed), nil
 }
 
+// parseDestination returns the canonical form of a permitted URL: lowercase
+// scheme and host, no default port, and "/" for an empty path, which is what
+// HTTP sends for it. Any other path is preserved because receivers may treat
+// different spellings as different routes.
 func parseDestination(value string) (*url.URL, error) {
-	if value == "" || len(value) > 2048 || strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
+	if value == "" || len(value) > maxURLLength || strings.ContainsFunc(value, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
 		return nil, app.Invalid("webhook URL must be a bounded printable ASCII URL")
 	}
 	parsed, err := url.Parse(value)
@@ -138,12 +143,22 @@ func parseDestination(value string) (*url.URL, error) {
 	if parsed.Scheme != "https" && (parsed.Scheme != "http" || !isLoopback(parsed.Hostname())) {
 		return nil, app.Invalid("webhook URL must use https, or http on loopback only")
 	}
-	if port := parsed.Port(); port != "" {
-		if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
+	port := parsed.Port()
+	parsed.Host = strings.ToLower(parsed.Host)
+	if port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
 			return nil, app.Invalid("webhook URL port is invalid")
+		}
+		parsed.Host = strings.TrimSuffix(parsed.Host, ":"+port)
+		if number != map[string]uint64{"http": 80, "https": 443}[parsed.Scheme] {
+			parsed.Host += ":" + strconv.FormatUint(number, 10)
 		}
 	} else if strings.HasSuffix(parsed.Host, ":") {
 		return nil, app.Invalid("webhook URL port is invalid")
+	}
+	if parsed.Path == "" {
+		parsed.Path = "/"
 	}
 	return parsed, nil
 }
@@ -156,17 +171,20 @@ func isLoopback(host string) bool {
 	return err == nil && address.Unmap().IsLoopback()
 }
 
-func canonicalOrigin(parsed *url.URL) string {
-	port := parsed.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443"}[parsed.Scheme]
-	}
-	return parsed.Scheme + "://" + net.JoinHostPort(strings.ToLower(parsed.Hostname()), port)
-}
+func originOf(parsed *url.URL) string { return parsed.Scheme + "://" + parsed.Host }
 
-func (g *Gateway) ValidateDestination(value string) error {
-	_, err := g.destination(value)
-	return err
+// CanonicalDestination validates a URL against the host allowlist and returns
+// the spelling to store.
+func (g *Gateway) CanonicalDestination(value string) (string, error) {
+	parsed, err := g.destination(value)
+	if err != nil {
+		return "", err
+	}
+	canonical := parsed.String()
+	if len(canonical) > maxURLLength {
+		return "", app.Invalid("webhook URL is too long once its path is percent-encoded")
+	}
+	return canonical, nil
 }
 
 func (g *Gateway) destination(value string) (*url.URL, error) {
@@ -174,7 +192,7 @@ func (g *Gateway) destination(value string) (*url.URL, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(g.origins, canonicalOrigin(parsed)) {
+	if !slices.Contains(g.origins, originOf(parsed)) {
 		return nil, app.Invalid("webhook origin is not approved; the host operator must add it to AGENTROOM_WEBHOOK_ALLOWED_ORIGINS")
 	}
 	return parsed, nil

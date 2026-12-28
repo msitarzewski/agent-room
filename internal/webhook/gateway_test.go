@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -10,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +68,7 @@ func TestDestinationPolicy(t *testing.T) {
 	for _, allowed := range []string{
 		"http://127.0.0.1:8644/webhooks/agent-room", "http://[::1]:8644/x", "http://LOCALHOST:8644", "https://hooks.example.invalid/a", "https://hooks.example.invalid:443/a",
 	} {
-		if err := gateway.ValidateDestination(allowed); err != nil {
+		if _, err := gateway.CanonicalDestination(allowed); err != nil {
 			t.Errorf("%s: %v", allowed, err)
 		}
 	}
@@ -79,11 +82,11 @@ func TestDestinationPolicy(t *testing.T) {
 		"http://127.0.0.1:8644/" + strings.Repeat("a", 2048),
 	} {
 		var validation app.ValidationError
-		if err := gateway.ValidateDestination(denied); !errors.As(err, &validation) {
+		if _, err := gateway.CanonicalDestination(denied); !errors.As(err, &validation) {
 			t.Errorf("%q was not rejected as invalid: %v", denied, err)
 		}
 	}
-	if err := newTestGateway(t).ValidateDestination("http://127.0.0.1:8644/"); err == nil {
+	if _, err := newTestGateway(t).CanonicalDestination("http://127.0.0.1:8644/"); err == nil {
 		t.Fatal("an empty allowlist must deny every destination")
 	}
 	for _, origin := range []string{"http://127.0.0.1:8644/path", "http://hooks.example.invalid", "*", ""} {
@@ -93,6 +96,35 @@ func TestDestinationPolicy(t *testing.T) {
 	}
 	if _, err := New([]byte("short"), nil); err == nil {
 		t.Fatal("short session secret accepted")
+	}
+}
+
+// Uniqueness of enabled subscriptions is enforced on this text, so spellings
+// that reach the same endpoint must agree and distinct paths must not.
+func TestCanonicalDestinationHasOneSpellingPerEndpoint(t *testing.T) {
+	gateway := newTestGateway(t, "http://127.0.0.1:8644", "http://[::1]", "HTTP://LocalHost:80", "https://hooks.example.invalid:443", "https://hooks.example.invalid:8443")
+	for submitted, want := range map[string]string{
+		"HTTPS://Hooks.Example.Invalid:443/Agent/Room": "https://hooks.example.invalid/Agent/Room",
+		"https://hooks.example.invalid:0443/a":         "https://hooks.example.invalid/a",
+		"https://hooks.example.invalid:8443/a":         "https://hooks.example.invalid:8443/a",
+		"https://hooks.example.invalid":                "https://hooks.example.invalid/",
+		"https://hooks.example.invalid/":               "https://hooks.example.invalid/",
+		"http://localhost:80/a/":                       "http://localhost/a/",
+		"http://[::1]:80/a":                            "http://[::1]/a",
+		"http://127.0.0.1:8644//a/../b%2Fc%2f:80":      "http://127.0.0.1:8644//a/../b%2Fc%2f:80",
+	} {
+		got, err := gateway.CanonicalDestination(submitted)
+		if err != nil || got != want {
+			t.Errorf("%s became %q, want %q (err=%v)", submitted, got, want, err)
+		}
+		if again, err := gateway.CanonicalDestination(got); err != nil || again != got {
+			t.Errorf("%s is not stable: %q err=%v", got, again, err)
+		}
+	}
+	// The stored form must itself pass the length check applied on every send.
+	var validation app.ValidationError
+	if _, err := gateway.CanonicalDestination("https://hooks.example.invalid/" + strings.Repeat(`"`, 1500)); !errors.As(err, &validation) {
+		t.Fatalf("a URL that outgrows the limit when encoded was accepted: %v", err)
 	}
 }
 
@@ -231,6 +263,93 @@ func TestConnectionAddressPolicy(t *testing.T) {
 	}
 	if gateway.loopback.Transport.(*http.Transport).Proxy != nil || gateway.remote.Transport.(*http.Transport).Proxy != nil {
 		t.Fatal("ambient proxy configuration is honoured")
+	}
+}
+
+// The receiver contract publishes Python verifiers. This runs that exact text
+// against a delivery captured by a Go receiver, whose header names arrive in
+// canonical form (Webhook-Id, X-Agentroom-Timestamp).
+func TestPublishedPythonExamplesVerifyADelivery(t *testing.T) {
+	document, err := os.ReadFile("../../memory-bank/releases/signed-wake-webhooks.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(string(document), "```python\n")
+	example, _, closed := strings.Cut(rest, "```")
+	if !found || !closed {
+		t.Fatal("the receiver contract has no Python example")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatalf("python3 is required to check the published examples: %v", err)
+	}
+
+	var header http.Header
+	var body []byte
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		header = r.Header.Clone()
+		body, _ = io.ReadAll(r.Body)
+	}))
+	defer server.Close()
+	gateway := newTestGateway(t, server.URL)
+	attempt := attemptFor(t, gateway, server.URL)
+	secret, err := gateway.openSecret(attempt.Subscription, attempt.SealedSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gateway.Deliver(context.Background(), attempt); !got.Delivered {
+		t.Fatalf("outcome=%+v", got)
+	}
+
+	spell := func(name func(string) string) map[string]string {
+		headers := map[string]string{}
+		for key, values := range header {
+			headers[name(key)] = values[0]
+		}
+		return headers
+	}
+	captured := spell(func(key string) string { return key })
+	for _, name := range []string{"Webhook-Id", "Webhook-Timestamp", "Webhook-Signature", "X-Agentroom-Timestamp", "X-Agentroom-Delivery-Id", "X-Agentroom-Signature"} {
+		if captured[name] == "" {
+			t.Fatalf("captured headers=%v lack %s", captured, name)
+		}
+	}
+	type check struct {
+		Name    string            `json:"name"`
+		Secret  string            `json:"secret"`
+		Headers map[string]string `json:"headers"`
+		Body    string            `json:"body"`
+		Late    int               `json:"late"`
+		Want    bool              `json:"want"`
+	}
+	input, err := json.Marshal([]check{
+		{"captured", string(secret), captured, string(body), 0, true},
+		{"lowercase", string(secret), spell(strings.ToLower), string(body), 0, true},
+		{"uppercase", string(secret), spell(strings.ToUpper), string(body), 0, true},
+		{"altered body", string(secret), captured, string(body) + " ", 0, false},
+		{"wrong secret", "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32)), captured, string(body), 0, false},
+		{"stale", string(secret), captured, string(body), 301, false},
+		{"unsigned", string(secret), map[string]string{}, string(body), 0, false},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(python, "-I", "-c", example+`
+import json
+import sys
+
+for check in json.load(sys.stdin):
+    for verify in (verify_agentroom, verify_standard_webhooks):
+        sent = int({k.lower(): v for k, v in check["headers"].items()}.get("webhook-timestamp", "0"))
+        got = verify(check["secret"], check["headers"], check["body"].encode(), now=sent + check["late"])
+        if got is not check["want"]:
+            print(f"{verify.__name__}: {check['name']}: got {got}")
+print("checked")
+`)
+	command.Stdin = bytes.NewReader(input)
+	output, err := command.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(output)) != "checked" {
+		t.Fatalf("published examples failed: err=%v\n%s", err, output)
 	}
 }
 

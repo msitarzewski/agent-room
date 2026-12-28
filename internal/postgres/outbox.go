@@ -54,9 +54,6 @@ func (r *Repository) DispatchOutbox(ctx context.Context, publisher EventPublishe
 		return 0, err
 	}
 	for _, item := range batch {
-		if err := enqueueWebhookDeliveries(ctx, tx, item.event); err != nil {
-			return 0, fmt.Errorf("enqueue webhook deliveries for %s: %w", item.id, err)
-		}
 		publisher.Publish(item.event)
 		if _, err := tx.Exec(ctx, `UPDATE event_outbox SET published_at=now(),attempts=attempts+1 WHERE event_id=$1`, item.id); err != nil {
 			return 0, err

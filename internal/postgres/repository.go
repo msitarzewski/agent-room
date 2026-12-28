@@ -437,6 +437,9 @@ func (r *Repository) Execute(ctx context.Context, cmd domain.Command, build func
 	if err != nil {
 		return app.CommandResult{}, err
 	}
+	if err := enqueueWebhookDeliveries(ctx, tx, mutation.Event); err != nil {
+		return app.CommandResult{}, fmt.Errorf("enqueue webhook deliveries for %s: %w", mutation.Event.ID, err)
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO command_results(project_id,idempotency_key,fingerprint,command_id,resource,event,accepted_at)
 		VALUES($1,$2,$3,$4,$5,$6,$7)`, cmd.ProjectID, cmd.IdempotencyKey, fingerprint[:], cmd.ID, mutation.Resource, eventRaw, cmd.RequestedAt)
 	if err != nil {

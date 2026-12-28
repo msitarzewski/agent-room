@@ -9,15 +9,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,6 +54,8 @@ type doorbellReceiver struct {
 	mu       sync.Mutex
 	status   int  // Overrides the response while simulating an outage.
 	deferred bool // Accepts the event now and answers over MCP later.
+	pageSize int  // Requests read per MCP list call.
+	pages    int  // MCP list calls made so far.
 	requests []capturedWebhook
 	handled  map[string]bool
 	results  []string
@@ -95,7 +101,12 @@ func (d *doorbellReceiver) receive(header http.Header, body []byte) (string, int
 	if d.handled[envelope.EventID] {
 		return "duplicate", http.StatusOK
 	}
-	request, found := d.lookup(envelope)
+	request, found, err := d.lookup(envelope)
+	if err != nil {
+		// Not finding the request in part of the list proves nothing, so the
+		// event stays unhandled and the sender is asked to retry.
+		return "lookup_incomplete", http.StatusServiceUnavailable
+	}
 	if !found || request.Status != "open" || request.Version != envelope.Version || request.Recipient.ID != d.recipient {
 		d.handled[envelope.EventID] = true
 		return "not_actionable", http.StatusOK
@@ -118,20 +129,37 @@ func (d *doorbellReceiver) headers() map[string]string {
 	return map[string]string{"Authorization": "Bearer " + d.token}
 }
 
-func (d *doorbellReceiver) lookup(envelope domain.WebhookEnvelope) (domain.CoordinationRequest, bool) {
-	raw := mcpResult(d.t, mcpCall(d.t, d.mcpURL+"?project_id="+envelope.ProjectID, d.headers(), 1, "list_coordination_requests", `{"limit":200}`))
-	var page struct {
-		Items []domain.CoordinationRequest `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &page); err != nil {
-		d.t.Errorf("decode MCP list: %v", err)
-	}
-	for _, item := range page.Items {
-		if item.ID == envelope.ResourceID {
-			return item, true
+// lookup follows every cursor until the request is found or the list ends. An
+// error means the list was not read to its end.
+func (d *doorbellReceiver) lookup(envelope domain.WebhookEnvelope) (domain.CoordinationRequest, bool, error) {
+	cursor := ""
+	for {
+		arguments, _ := json.Marshal(mcpListInput{Cursor: cursor, Limit: d.pageSize})
+		raw, err := decodeMCP(mcpCall(d.t, d.mcpURL+"?project_id="+envelope.ProjectID, d.headers(), 1, "list_coordination_requests", string(arguments)))
+		if err != nil {
+			return domain.CoordinationRequest{}, false, err
 		}
+		d.pages++
+		var page struct {
+			Items      []domain.CoordinationRequest `json:"items"`
+			NextCursor string                       `json:"next_cursor"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return domain.CoordinationRequest{}, false, err
+		}
+		for _, item := range page.Items {
+			if item.ID == envelope.ResourceID {
+				return item, true, nil
+			}
+		}
+		if page.NextCursor == "" {
+			return domain.CoordinationRequest{}, false, nil
+		}
+		if page.NextCursor == cursor {
+			return domain.CoordinationRequest{}, false, errors.New("the list cursor did not advance")
+		}
+		cursor = page.NextCursor
 	}
-	return domain.CoordinationRequest{}, false
 }
 
 func (d *doorbellReceiver) setStatus(status int) {
@@ -155,6 +183,14 @@ func (d *doorbellReceiver) expectResults(want ...string) {
 
 func mcpResult(t *testing.T, response *http.Response) json.RawMessage {
 	t.Helper()
+	result, err := decodeMCP(response)
+	if err != nil {
+		t.Error(err)
+	}
+	return result
+}
+
+func decodeMCP(response *http.Response) (json.RawMessage, error) {
 	body := readBody(response)
 	for line := range strings.Lines(body) {
 		if data, ok := strings.CutPrefix(strings.TrimSpace(line), "data: "); ok {
@@ -168,9 +204,9 @@ func mcpResult(t *testing.T, response *http.Response) json.RawMessage {
 		} `json:"result"`
 	}
 	if err := json.Unmarshal([]byte(body), &message); err != nil || message.Result.IsError {
-		t.Errorf("MCP call status=%d err=%v body=%s", response.StatusCode, err, body)
+		return message.Result.StructuredContent, fmt.Errorf("MCP call status=%d err=%v body=%s", response.StatusCode, err, body)
 	}
-	return message.Result.StructuredContent
+	return message.Result.StructuredContent, nil
 }
 
 type webhookHarness struct {
@@ -252,7 +288,7 @@ func newWebhookHarness(t *testing.T) *webhookHarness {
 		t: t, databaseURL: databaseURL, repository: repository, hub: realtime.NewHub(),
 		policy: app.WebhookRetryPolicy{MaxAttempts: 3, BaseDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond, Lease: 50 * time.Millisecond},
 	}
-	h.receiver = &doorbellReceiver{t: t, recipient: "agent_hermes", handled: map[string]bool{}}
+	h.receiver = &doorbellReceiver{t: t, recipient: "agent_hermes", pageSize: 200, handled: map[string]bool{}}
 	receiverServer := httptest.NewServer(h.receiver)
 	t.Cleanup(receiverServer.Close)
 	h.receiverURL = receiverServer.URL + "/webhooks/agent-room"
@@ -784,6 +820,67 @@ func TestWebhookDisableHoldsQueueAndStopsNewWakes(t *testing.T) {
 	}
 }
 
+// setEnabled toggles the harness subscription as an operator would.
+func (h *webhookHarness) setEnabled(enabled bool) {
+	h.t.Helper()
+	action := map[bool]string{true: "enable", false: "disable"}[enabled]
+	updated := decodeOK[domain.WebhookSubscription](h.t, h.call(h.operator, http.MethodPost, "/"+h.subscription.ID+"/"+action, "",
+		action+"-"+strconv.FormatInt(h.subscription.Version, 10), h.subscription.Version), http.StatusOK)
+	h.subscription.WebhookSubscription = updated
+}
+
+// Outbox publication can lag behind the write, so a subscription may change in
+// between. Only its state when the request was written decides who is woken.
+func TestWebhookEligibilityIsDecidedWhenTheRequestIsWritten(t *testing.T) {
+	t.Run("disabled before publication", func(t *testing.T) {
+		h := newWebhookHarness(t)
+		h.subscribe()
+		h.ask(webhookProject, "asked-while-enabled", "agent_hermes")
+		h.setEnabled(false)
+		h.publish()
+		h.dispatch(h.repository)
+		if held := h.onlyDelivery("pending", 0); held.ResourceID != "asked-while-enabled" {
+			t.Fatalf("held=%+v", held)
+		}
+		if requests, _ := h.receiver.snapshot(); len(requests) != 0 {
+			t.Fatalf("disabled subscription sent %d requests", len(requests))
+		}
+		h.setEnabled(true)
+		h.dispatch(h.repository)
+		h.onlyDelivery("delivered", 1)
+		h.receiver.expectResults("acknowledged")
+	})
+	t.Run("enabled before publication", func(t *testing.T) {
+		h := newWebhookHarness(t)
+		h.subscribe()
+		h.setEnabled(false)
+		h.ask(webhookProject, "asked-while-disabled", "agent_hermes")
+		h.setEnabled(true)
+		h.publish()
+		h.dispatch(h.repository)
+		if items := h.deliveries(); len(items) != 0 {
+			t.Fatalf("an excluded request was queued: %+v", items)
+		}
+		h.receiver.expectResults()
+	})
+	t.Run("subscribed before publication", func(t *testing.T) {
+		h := newWebhookHarness(t)
+		h.ask(webhookProject, "asked-before-subscribing", "agent_hermes")
+		h.subscribe()
+		h.publish()
+		h.dispatch(h.repository)
+		if items := h.deliveries(); len(items) != 0 {
+			t.Fatalf("an earlier request was queued: %+v", items)
+		}
+		h.ask(webhookProject, "asked-after-subscribing", "agent_hermes")
+		// Retrying the same command returns its stored result and queues nothing.
+		h.ask(webhookProject, "asked-after-subscribing", "agent_hermes")
+		if queued := h.onlyDelivery("pending", 0); queued.ResourceID != "asked-after-subscribing" {
+			t.Fatalf("queued=%+v", queued)
+		}
+	})
+}
+
 func TestWebhookDeadLetterAndOperatorReplay(t *testing.T) {
 	h := newWebhookHarness(t)
 	h.subscribe()
@@ -813,6 +910,9 @@ func TestWebhookDeadLetterAndOperatorReplay(t *testing.T) {
 	if queued.Status != "pending" || queued.Attempts != 0 || queued.Replays != 1 || queued.ID != dead.ID || queued.EventID != dead.EventID {
 		t.Fatalf("replayed=%+v", queued)
 	}
+	if queued.LastError != "" || queued.LastHTTPStatus != 0 || queued.LastAttemptAt != nil {
+		t.Fatalf("replay kept the earlier outcome: %+v", queued)
+	}
 	// Retrying the same operator command must not queue a second replay.
 	if again := h.call(h.operator, http.MethodPost, path, "", "replay", 0); again.Header.Get("Idempotency-Replayed") != "true" {
 		t.Fatalf("replay retry=%s", readBody(again))
@@ -824,13 +924,23 @@ func TestWebhookDeadLetterAndOperatorReplay(t *testing.T) {
 	h.receiver.expectResults("acknowledged")
 	expectHTTPProblem(t, h.call(h.operator, http.MethodPost, path, "", "replay-delivered", 0), http.StatusBadRequest, "validation_failed")
 
-	var details string
-	if err := h.repository.Pool().QueryRow(context.Background(), `SELECT details::text FROM audit_records
-		WHERE action='replay.webhook_delivery' AND outcome='accepted' AND actor_id='webhook-operator'`).Scan(&details); err != nil {
+	var rawDetails []byte
+	if err := h.repository.Pool().QueryRow(context.Background(), `SELECT details FROM audit_records
+		WHERE action='replay.webhook_delivery' AND outcome='accepted' AND actor_id='webhook-operator'`).Scan(&rawDetails); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(details, `"previous_attempts": 3`) || !strings.Contains(details, "HTTP 502") {
-		t.Fatalf("replay audit=%s", details)
+	var details struct {
+		Attempts    int        `json:"previous_attempts"`
+		HTTPStatus  int        `json:"previous_http_status"`
+		Error       string     `json:"previous_error"`
+		AttemptedAt *time.Time `json:"previous_attempted_at"`
+	}
+	if err := json.Unmarshal(rawDetails, &details); err != nil {
+		t.Fatal(err)
+	}
+	if details.Attempts != 3 || details.HTTPStatus != http.StatusBadGateway || !strings.Contains(details.Error, "HTTP 502") ||
+		details.AttemptedAt == nil || !details.AttemptedAt.Equal(*dead.LastAttemptAt) {
+		t.Fatalf("replay audit=%s", rawDetails)
 	}
 
 	// A permanent rejection is dead-lettered at once instead of being retried.
@@ -883,6 +993,216 @@ func TestWebhookExpiredWorkerCannotOverwriteNewerAttempt(t *testing.T) {
 		t.Fatalf("settled=%+v err=%v", settled, err)
 	}
 	h.onlyDelivery("delivered", 2)
+}
+
+// Replay restarts attempt numbers, so a worker left over from the previous
+// cycle can hold the same number as the live claim.
+func TestWebhookStaleWorkerCannotSettleAReplayedAttempt(t *testing.T) {
+	h := newWebhookHarness(t)
+	h.subscribe()
+	h.policy.MaxAttempts, h.policy.Lease = 1, time.Minute
+	h.ask(webhookProject, "replayed-under-a-slow-worker", "agent_hermes")
+	h.publish()
+
+	type worker struct {
+		claimed, release, done chan struct{}
+		settled                []domain.WebhookDelivery
+		err                    error
+	}
+	start := func(outcome app.WebhookOutcome) *worker {
+		w := &worker{claimed: make(chan struct{}), release: make(chan struct{}), done: make(chan struct{})}
+		sender := senderFunc(func(context.Context, app.WebhookAttempt) app.WebhookOutcome {
+			close(w.claimed)
+			<-w.release
+			return outcome
+		})
+		go func() {
+			defer close(w.done)
+			w.settled, w.err = h.repository.DispatchWebhookDeliveries(context.Background(), sender, h.policy, 10)
+		}()
+		return w
+	}
+	await := func(what string, signal <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-signal:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+
+	stale := start(app.WebhookOutcome{HTTPStatus: http.StatusGone, Error: "receiver returned HTTP 410"})
+	await("the first claim", stale.claimed)
+	if _, err := h.repository.Pool().Exec(context.Background(), `UPDATE webhook_deliveries SET next_attempt_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	h.dispatch(h.repository)
+	dead := h.onlyDelivery("dead", 1)
+	decodeOK[domain.WebhookDelivery](t, h.call(h.operator, http.MethodPost, "/"+h.subscription.ID+"/deliveries/"+dead.ID+"/replay", "", "replay", 0), http.StatusOK)
+
+	current := start(app.WebhookOutcome{Delivered: true, HTTPStatus: http.StatusNoContent})
+	await("the replayed claim", current.claimed)
+	close(stale.release)
+	await("the stale result", stale.done)
+	if stale.err != nil || len(stale.settled) != 0 {
+		t.Errorf("stale worker settled=%+v err=%v", stale.settled, stale.err)
+	}
+	if live := h.deliveries()[0]; live.Status != "delivering" {
+		t.Errorf("the stale result replaced the live claim: %+v", live)
+	}
+	close(current.release)
+	await("the replayed result", current.done)
+	if current.err != nil || len(current.settled) != 1 {
+		t.Errorf("replayed worker settled=%+v err=%v", current.settled, current.err)
+	}
+	if final := h.onlyDelivery("delivered", 1); final.Replays != 1 || final.LastHTTPStatus != http.StatusNoContent || final.LastError != "" {
+		t.Fatalf("final=%+v", final)
+	}
+}
+
+// An expired lease means the latest outcome is unknown, so the trace must not
+// keep presenting the one before it.
+func TestWebhookLeaseRecoveryClearsTheEarlierOutcome(t *testing.T) {
+	h := newWebhookHarness(t)
+	h.subscribe()
+	h.policy.MaxAttempts, h.policy.Lease = 4, time.Minute
+	h.receiver.setStatus(http.StatusBadGateway)
+	h.ask(webhookProject, "interrupted", "agent_hermes")
+	h.publish()
+	h.dispatch(h.repository)
+	if failed := h.onlyDelivery("pending", 1); failed.LastHTTPStatus != http.StatusBadGateway {
+		t.Fatalf("first failure=%+v", failed)
+	}
+	interrupt := func() {
+		t.Helper()
+		if _, err := h.repository.Pool().Exec(context.Background(), `UPDATE webhook_deliveries
+			SET status='delivering',attempts=attempts+1,last_attempt_at=now(),next_attempt_at=now()`); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	interrupt()
+	var reclaimed []domain.WebhookDelivery
+	sender := senderFunc(func(ctx context.Context, attempt app.WebhookAttempt) app.WebhookOutcome {
+		reclaimed = h.deliveries()
+		return h.gateway.Deliver(ctx, attempt)
+	})
+	if _, err := h.repository.DispatchWebhookDeliveries(context.Background(), sender, h.policy, 10); err != nil {
+		t.Fatal(err)
+	}
+	if len(reclaimed) != 1 || reclaimed[0].Attempts != 3 || reclaimed[0].LastHTTPStatus != 0 || reclaimed[0].LastError != "" || reclaimed[0].LastAttemptAt == nil {
+		t.Fatalf("reclaimed=%+v", reclaimed)
+	}
+	if failed := h.onlyDelivery("pending", 3); failed.LastHTTPStatus != http.StatusBadGateway {
+		t.Fatalf("third failure=%+v", failed)
+	}
+
+	interrupt()
+	h.dispatch(h.repository)
+	if dead := h.onlyDelivery("dead", 4); dead.LastHTTPStatus != 0 || !strings.Contains(dead.LastError, "unknown") || dead.LastAttemptAt == nil {
+		t.Fatalf("dead=%+v", dead)
+	}
+}
+
+// Requests are listed newest first, so the one that rang the doorbell can be
+// on a later page by the time the receiver looks.
+func TestWebhookReceiverFollowsEveryPageBeforeDeciding(t *testing.T) {
+	h := newWebhookHarness(t)
+	h.subscribe()
+	h.receiver.pageSize = 2
+	h.ask(webhookProject, "older", "agent_hermes")
+	for index := range 3 {
+		h.ask(webhookProject, "newer-"+strconv.Itoa(index), "agent_hermes")
+	}
+	h.publish()
+	oldest := func() string {
+		t.Helper()
+		if _, err := h.repository.DispatchWebhookDeliveries(context.Background(), h.gateway, h.policy, 1); err != nil {
+			t.Fatal(err)
+		}
+		var status string
+		if err := h.repository.Pool().QueryRow(context.Background(), `SELECT document->>'status' FROM resources
+			WHERE project_id=$1 AND kind=$2 AND id='older'`, webhookProject, domain.ResourceCoordinationRequest).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		return status
+	}
+
+	// The second page is unavailable: a miss on the first proves nothing, so
+	// the receiver must ask for a retry instead of discarding the event.
+	target, err := url.Parse(h.adapter.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	var outage atomic.Bool
+	flaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if outage.Load() && bytes.Contains(body, []byte(`"cursor":"`)) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		forward.ServeHTTP(w, r)
+	}))
+	defer flaky.Close()
+	h.receiver.mcpURL = flaky.URL + "/api/v1/mcp"
+	outage.Store(true)
+	if status := oldest(); status != "open" {
+		t.Fatalf("request status=%s during the outage", status)
+	}
+	h.receiver.expectResults("lookup_incomplete")
+
+	outage.Store(false)
+	h.receiver.pages = 0
+	time.Sleep(5 * time.Millisecond)
+	if _, err := h.repository.Pool().Exec(context.Background(), `UPDATE webhook_deliveries SET next_attempt_at=now()+interval '1 hour' WHERE resource_id<>'older'`); err != nil {
+		t.Fatal(err)
+	}
+	if status := oldest(); status != "responded" {
+		t.Fatalf("request status=%s after the outage", status)
+	}
+	h.receiver.expectResults("lookup_incomplete", "acknowledged")
+	if h.receiver.pages != 2 {
+		t.Fatalf("the request was found after %d pages, want 2", h.receiver.pages)
+	}
+}
+
+func TestWebhookEquivalentDestinationsShareOneSubscription(t *testing.T) {
+	h := newWebhookHarness(t)
+	gateway, err := webhook.New([]byte(webhookSession), []string{"http://localhost", "https://hooks.example.invalid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.service.SetWebhooks(gateway)
+	keys := 0
+	create := func(destination string) *http.Response {
+		keys++
+		return h.call(h.operator, http.MethodPost, "", fmt.Sprintf(`{"recipient":"agent_hermes","url":%q}`, destination), "equivalent-"+strconv.Itoa(keys), 0)
+	}
+	for _, item := range []struct {
+		submitted, stored string
+		equivalents       []string
+	}{
+		{"https://Hooks.Example.INVALID:443/Agent/Room", "https://hooks.example.invalid/Agent/Room", []string{
+			"https://hooks.example.invalid/Agent/Room", "https://HOOKS.example.invalid/Agent/Room",
+			"https://hooks.example.invalid:443/Agent/Room", "HTTPS://hooks.example.invalid/Agent/Room",
+		}},
+		{"http://localhost/Agent/Room", "http://localhost/Agent/Room", []string{"http://LocalHost/Agent/Room", "http://localhost:80/Agent/Room"}},
+		// Paths stay case-sensitive, so these are different receivers.
+		{"https://hooks.example.invalid/agent/room", "https://hooks.example.invalid/agent/room", nil},
+		{"https://hooks.example.invalid/Agent/Room/", "https://hooks.example.invalid/Agent/Room/", nil},
+	} {
+		if created := decodeOK[app.CreatedWebhookSubscription](t, create(item.submitted), http.StatusCreated); created.URL != item.stored {
+			t.Errorf("%s stored as %s, want %s", item.submitted, created.URL, item.stored)
+		}
+		for _, equivalent := range item.equivalents {
+			response := create(equivalent)
+			if body := readBody(response); response.StatusCode != http.StatusBadRequest || !strings.Contains(body, "already exists") {
+				t.Errorf("%s was accepted beside %s: status=%d body=%s", equivalent, item.stored, response.StatusCode, body)
+			}
+		}
+	}
 }
 
 func TestWebhookConcurrentIdenticalCreatesProduceOneSubscription(t *testing.T) {
@@ -959,6 +1279,7 @@ func TestWebhookAdministrationBoundaries(t *testing.T) {
 		"unknown":     create(`{"recipient":"agent_nobody","url":%q}`),
 		"empty":       create(`{"recipient":"","url":%q}`),
 		"event-type":  create(`{"recipient":"agent_hermes","url":%q,"event_types":["chat_message.created"]}`),
+		"no-events":   create(`{"recipient":"agent_hermes","url":%q,"event_types":[]}`),
 		"duplicate":   create(`{"recipient":"agent_hermes","url":%q,"event_types":["coordination_request.created","coordination_request.created"]}`),
 		"secret":      create(`{"recipient":"agent_hermes","url":%q,"secret":"chosen"}`),
 	} {

@@ -20,6 +20,25 @@ const (
 	webhookSubscriptionColumns = `id,project_id,recipient,event_types,url,enabled,version,created_by,created_at,updated_at`
 	webhookDeliveryColumns     = `id,subscription_id,event_id,event_type,project_id,recipient,resource_id,resource_version,occurred_at,
 		status,attempts,replays,next_attempt_at,last_attempt_at,COALESCE(last_http_status,0),COALESCE(last_error,''),delivered_at,created_at,updated_at`
+
+	// Subscriptions take turns, so a backlog for one unresponsive receiver does
+	// not push wakes for the others behind it. Disabled routes are dropped before
+	// turns are assigned, so held work is never ranked.
+	claimWebhookDeliveriesSQL = `WITH due AS (
+			SELECT d.id,row_number() OVER (PARTITION BY d.subscription_id ORDER BY d.next_attempt_at,d.id) AS turn
+			FROM webhook_deliveries d
+			JOIN webhook_subscriptions s ON s.id=d.subscription_id AND s.enabled
+			WHERE d.status IN ('pending','delivering') AND d.next_attempt_at<=now()
+		)
+		SELECT d.id,d.subscription_id,d.attempts,d.replays,s.url,s.secret_ciphertext,
+			d.event_id,d.event_type,d.project_id,d.recipient,d.resource_id,d.resource_version,d.occurred_at,
+			COALESCE(r.document->>'status','missing')
+		FROM due
+		JOIN webhook_deliveries d ON d.id=due.id
+		JOIN webhook_subscriptions s ON s.id=d.subscription_id
+		LEFT JOIN resources r ON r.project_id=d.project_id AND r.kind=$2 AND r.id=d.resource_id
+		WHERE d.status IN ('pending','delivering') AND d.next_attempt_at<=now()
+		ORDER BY due.turn,d.next_attempt_at,d.id LIMIT $1 FOR UPDATE OF d SKIP LOCKED`
 )
 
 func scanWebhookSubscription(row pgx.Row) (domain.WebhookSubscription, error) {
@@ -242,18 +261,21 @@ func (r *Repository) ReplayWebhookDelivery(ctx context.Context, cmd domain.Comma
 			return current, nil, app.Invalid("only dead-lettered deliveries can be replayed")
 		}
 		replayed, err := scanWebhookDelivery(tx.QueryRow(ctx, `UPDATE webhook_deliveries
-			SET status='pending',attempts=0,replays=replays+1,next_attempt_at=now(),updated_at=now()
+			SET status='pending',attempts=0,replays=replays+1,next_attempt_at=now(),
+				last_attempt_at=NULL,last_http_status=NULL,last_error=NULL,updated_at=now()
 			WHERE id=$1 RETURNING `+webhookDeliveryColumns, current.ID))
 		return replayed, map[string]any{
 			"subscription_id": subscriptionID, "event_id": current.EventID, "previous_attempts": current.Attempts,
 			"previous_http_status": current.LastHTTPStatus, "previous_error": current.LastError,
+			"previous_attempted_at": current.LastAttemptAt,
 		}, err
 	})
 }
 
-// enqueueWebhookDeliveries runs in the outbox transaction, so an event is
-// marked published if and only if its deliveries are durable. The unique
-// (subscription_id, event_id) key makes a repeated dispatch harmless.
+// enqueueWebhookDeliveries runs in the transaction that writes the event, so
+// the subscriptions enabled at that moment decide who is woken, however late
+// the outbox publishes. Ingestion cannot create coordination requests, so
+// Execute is the only writer of events that wake anyone.
 func enqueueWebhookDeliveries(ctx context.Context, tx pgx.Tx, event domain.Event) error {
 	wake, ok := domain.DirectedWake(event)
 	if !ok {
@@ -263,8 +285,7 @@ func enqueueWebhookDeliveries(ctx context.Context, tx pgx.Tx, event domain.Event
 			id,subscription_id,event_id,project_id,event_type,recipient,resource_id,resource_version,occurred_at)
 		SELECT 'whdel_'||replace(gen_random_uuid()::text,'-',''),s.id,$1,$2,$3,$4,$5,$6,$7
 		FROM webhook_subscriptions s
-		WHERE s.project_id=$2 AND s.recipient=$4 AND s.enabled AND $3=ANY(s.event_types)
-		ON CONFLICT(subscription_id,event_id) DO NOTHING`,
+		WHERE s.project_id=$2 AND s.recipient=$4 AND s.enabled AND $3=ANY(s.event_types)`,
 		wake.EventID, wake.ProjectID, wake.EventType, wake.Recipient, wake.ResourceID, wake.Version, wake.OccurredAt)
 	return err
 }
@@ -312,21 +333,7 @@ func (r *Repository) claimWebhookDeliveries(ctx context.Context, policy app.Webh
 		return nil, nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Subscriptions take turns, so a backlog for one unresponsive receiver does
-	// not push wakes for the others behind it.
-	rows, err := tx.Query(ctx, `WITH due AS (
-			SELECT id,row_number() OVER (PARTITION BY subscription_id ORDER BY next_attempt_at,id) AS turn
-			FROM webhook_deliveries WHERE status IN ('pending','delivering') AND next_attempt_at<=now()
-		)
-		SELECT d.id,d.subscription_id,d.attempts,s.url,s.secret_ciphertext,
-			d.event_id,d.event_type,d.project_id,d.recipient,d.resource_id,d.resource_version,d.occurred_at,
-			COALESCE(r.document->>'status','missing')
-		FROM due
-		JOIN webhook_deliveries d ON d.id=due.id
-		JOIN webhook_subscriptions s ON s.id=d.subscription_id AND s.enabled
-		LEFT JOIN resources r ON r.project_id=d.project_id AND r.kind=$2 AND r.id=d.resource_id
-		WHERE d.status IN ('pending','delivering') AND d.next_attempt_at<=now()
-		ORDER BY due.turn,d.next_attempt_at,d.id LIMIT $1 FOR UPDATE OF d SKIP LOCKED`, limit, domain.ResourceCoordinationRequest)
+	rows, err := tx.Query(ctx, claimWebhookDeliveriesSQL, limit, domain.ResourceCoordinationRequest)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -337,7 +344,7 @@ func (r *Repository) claimWebhookDeliveries(ctx context.Context, policy app.Webh
 	claims, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (claim, error) {
 		var item claim
 		envelope := &item.attempt.Envelope
-		err := row.Scan(&item.attempt.DeliveryID, &item.attempt.Subscription, &item.attempt.Attempt, &item.attempt.URL, &item.attempt.SealedSecret,
+		err := row.Scan(&item.attempt.DeliveryID, &item.attempt.Subscription, &item.attempt.Attempt, &item.attempt.Replays, &item.attempt.URL, &item.attempt.SealedSecret,
 			&envelope.EventID, &envelope.EventType, &envelope.ProjectID, &envelope.Recipient, &envelope.ResourceID,
 			&envelope.Version, &envelope.OccurredAt, &item.resourceStatus)
 		envelope.OccurredAt = envelope.OccurredAt.UTC()
@@ -350,7 +357,7 @@ func (r *Repository) claimWebhookDeliveries(ctx context.Context, policy app.Webh
 	var settled []domain.WebhookDelivery
 	settle := func(id, status, reason string) error {
 		item, err := scanWebhookDelivery(tx.QueryRow(ctx, `UPDATE webhook_deliveries
-			SET status=$2,last_error=$3,updated_at=now() WHERE id=$1 RETURNING `+webhookDeliveryColumns, id, status, reason))
+			SET status=$2,last_http_status=NULL,last_error=$3,updated_at=now() WHERE id=$1 RETURNING `+webhookDeliveryColumns, id, status, reason))
 		settled = append(settled, item)
 		return err
 	}
@@ -364,7 +371,11 @@ func (r *Repository) claimWebhookDeliveries(ctx context.Context, policy app.Webh
 		default:
 			item.attempt.Attempt++
 			attempts = append(attempts, item.attempt)
+			// A row still marked delivering is an expired lease: its latest outcome
+			// is unknown, so the one recorded before it no longer applies.
 			_, err = tx.Exec(ctx, `UPDATE webhook_deliveries SET status='delivering',attempts=$2,last_attempt_at=now(),
+				last_http_status=CASE WHEN status='delivering' THEN NULL ELSE last_http_status END,
+				last_error=CASE WHEN status='delivering' THEN NULL ELSE last_error END,
 				next_attempt_at=now()+make_interval(secs=>$3),updated_at=now() WHERE id=$1`,
 				item.attempt.DeliveryID, item.attempt.Attempt, policy.Lease.Seconds())
 		}
@@ -383,13 +394,14 @@ func (r *Repository) recordWebhookOutcome(ctx context.Context, attempt app.Webho
 	case outcome.Retryable && attempt.Attempt < policy.MaxAttempts:
 		status = "pending"
 	}
-	// The attempt number fences out a worker whose lease already expired.
+	// Attempt numbers restart on replay, so only the pair identifies one claim
+	// and fences out a worker whose lease already expired.
 	return scanWebhookDelivery(r.pool.QueryRow(ctx, `UPDATE webhook_deliveries SET status=$3,
 			last_http_status=NULLIF($4,0),last_error=NULLIF($5,''),
 			delivered_at=CASE WHEN $3='delivered' THEN now() END,
 			next_attempt_at=now()+make_interval(secs=>$6),updated_at=now()
-		WHERE id=$1 AND status='delivering' AND attempts=$2 RETURNING `+webhookDeliveryColumns,
-		attempt.DeliveryID, attempt.Attempt, status, outcome.HTTPStatus, outcome.Error, policy.Backoff(attempt.Attempt).Seconds()))
+		WHERE id=$1 AND status='delivering' AND attempts=$2 AND replays=$7 RETURNING `+webhookDeliveryColumns,
+		attempt.DeliveryID, attempt.Attempt, status, outcome.HTTPStatus, outcome.Error, policy.Backoff(attempt.Attempt).Seconds(), attempt.Replays))
 }
 
 // RunWebhookDeliveries dispatches until ctx ends, then returns once attempts in

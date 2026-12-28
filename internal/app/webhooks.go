@@ -41,6 +41,7 @@ func (p WebhookRetryPolicy) Backoff(attempts int) time.Duration {
 type WebhookAttempt struct {
 	DeliveryID   string
 	Attempt      int
+	Replays      int // Attempt restarts at 1 after each replay.
 	URL          string
 	SealedSecret []byte
 	Subscription string
@@ -61,7 +62,9 @@ type WebhookSender interface {
 
 // WebhookGateway owns destination policy and signing secrets.
 type WebhookGateway interface {
-	ValidateDestination(string) error
+	// CanonicalDestination validates a URL and returns the one spelling that is
+	// stored, so equivalent URLs cannot become separate subscriptions.
+	CanonicalDestination(string) (string, error)
 	NewSecret(subscriptionID string) (secret string, sealed []byte, err error)
 }
 
@@ -152,8 +155,11 @@ func (s *Service) CreateWebhook(ctx context.Context, actor Actor, projectID, ide
 	if err != nil {
 		return CreatedWebhookSubscription{}, false, err
 	}
-	if len(input.EventTypes) == 0 {
+	if input.EventTypes == nil {
 		input.EventTypes = []string{domain.WebhookCoordinationCreated}
+	}
+	if len(input.EventTypes) == 0 {
+		return CreatedWebhookSubscription{}, false, Invalid("event_types must name at least one event when present")
 	}
 	for index, eventType := range input.EventTypes {
 		if eventType != domain.WebhookCoordinationCreated {
@@ -163,7 +169,7 @@ func (s *Service) CreateWebhook(ctx context.Context, actor Actor, projectID, ide
 			return CreatedWebhookSubscription{}, false, Invalid("event_types must be distinct")
 		}
 	}
-	if err := s.webhooks.ValidateDestination(input.URL); err != nil {
+	if input.URL, err = s.webhooks.CanonicalDestination(input.URL); err != nil {
 		return CreatedWebhookSubscription{}, false, err
 	}
 	if input.Recipient == "" || len(input.Recipient) > 512 {

@@ -109,11 +109,13 @@ Requested and executed control action with actor, target, policy decision, impac
 Human-managed route that wakes one agent in one project. Stores the recipient,
 an event-type allowlist, an approved destination, a sealed signing secret that
 is never returned on reads, an enabled flag, and a version. At most one enabled
-subscription exists per project, recipient, and destination.
+subscription exists per project, recipient, and destination; destinations are
+stored in canonical form so equivalent URLs count as one.
 
 ### WebhookDelivery
 
-Durable delivery state for one event and one subscription, unique on that pair.
+Durable delivery state for one event and one subscription, unique on that pair
+and written in the same transaction as the event.
 Stores identifiers, status (pending, delivering, delivered, dead, or skipped),
 attempts, replays, the next attempt or lease expiry, and a bounded last outcome.
 It never stores request text or receiver output.
