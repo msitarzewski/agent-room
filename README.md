@@ -536,7 +536,7 @@ agentroomctl webhook replay <project-id> <subscription-id> <delivery-id>
 agentroomctl webhook disable <project-id> <subscription-id>
 ```
 
-The receiver contract, a verification example, and operator procedures are in [signed wake webhooks](memory-bank/releases/signed-wake-webhooks.md). Hermes needs a bridge or an approved contract extension first; see [Hermes compatibility](memory-bank/releases/signed-wake-webhooks.md#hermes-compatibility).
+The receiver contract (`X-AgentRoom-*` and Standard Webhooks headers), verification examples, and operator procedures are in [signed wake webhooks](memory-bank/releases/signed-wake-webhooks.md). Confirm live verification against Hermes before enabling; see [Hermes compatibility](memory-bank/releases/signed-wake-webhooks.md#hermes-compatibility).
 
 ---
 

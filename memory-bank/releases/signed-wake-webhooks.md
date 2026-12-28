@@ -43,10 +43,19 @@ these body fields:
 | `X-AgentRoom-Timestamp` | Unix seconds when this attempt was signed; new on every attempt |
 | `X-AgentRoom-Delivery-Id` | Stable across retries and replays of one delivery |
 | `X-AgentRoom-Event-Id` | Same value as `event_id` in the body |
+| `webhook-id` | Standard Webhooks message ID; same value as `event_id` across retries and replays |
+| `webhook-timestamp` | Standard Webhooks Unix seconds; same value as `X-AgentRoom-Timestamp` |
+| `webhook-signature` | Standard Webhooks `v1,` followed by the standard base64 HMAC-SHA256 |
 
-The signed message is `<timestamp>.<delivery-id>.<raw body>`. The key is the
-UTF-8 bytes of the complete secret string, including its `arwh_` prefix. Do not
-decode it.
+Generated secrets use the Standard Webhooks format: `whsec_` followed by
+standard base64 of 32 random bytes. A receiver verifies either header family:
+
+- **Agent Room headers (`X-AgentRoom-*`)**: signed message is
+  `<timestamp>.<delivery-id>.<raw body>`. The HMAC-SHA256 key is the UTF-8
+  bytes of the complete secret string, including its `whsec_` prefix.
+- **Standard Webhooks headers (`webhook-*`)**: signed message is
+  `<webhook-id>.<webhook-timestamp>.<raw body>`. Strip the `whsec_` prefix and
+  base64-decode the remainder to obtain the raw 32-byte HMAC-SHA256 key.
 
 ### Required checks, in order
 
@@ -76,17 +85,30 @@ is found not actionable. The MCP token needs `coordination:read` and
 ### Verification example
 
 ```python
+import base64
 import hashlib
 import hmac
 import time
 
 
-def verify(secret: str, headers: dict, body: bytes, now: float | None = None) -> bool:
+def verify_agentroom(secret: str, headers: dict, body: bytes, now: float | None = None) -> bool:
     timestamp = headers.get("X-AgentRoom-Timestamp", "")
     delivery_id = headers.get("X-AgentRoom-Delivery-Id", "")
     signature = headers.get("X-AgentRoom-Signature", "")
     message = f"{timestamp}.{delivery_id}.".encode() + body
     expected = "v1=" + hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected.encode(), signature.encode()):
+        return False
+    return abs((time.time() if now is None else now) - int(timestamp)) <= 300
+
+
+def verify_standard_webhooks(secret: str, headers: dict, body: bytes, now: float | None = None) -> bool:
+    msg_id = headers.get("webhook-id", "")
+    timestamp = headers.get("webhook-timestamp", "")
+    signature = headers.get("webhook-signature", "")
+    key = base64.b64decode(secret.removeprefix("whsec_")) if secret.startswith("whsec_") else secret.encode()
+    message = f"{msg_id}.{timestamp}.".encode() + body
+    expected = "v1," + base64.b64encode(hmac.new(key, message, hashlib.sha256).digest()).decode("ascii")
     if not hmac.compare_digest(expected.encode(), signature.encode()):
         return False
     return abs((time.time() if now is None else now) - int(timestamp)) <= 300
@@ -96,10 +118,12 @@ Test vector, using the body shown above without a trailing newline:
 
 | Input | Value |
 |---|---|
-| Secret | `arwh_example-signing-key` |
+| Secret | `whsec_ZXhhbXBsZS1zaWduaW5nLWtleQ==` |
 | Timestamp | `1798372800` |
 | Delivery ID | `whdel_example` |
-| Signature | `v1=25bd255558e051f36961b772fd5489086423b1a85ad505417d6a2ad21cfce2f7` |
+| Event / `webhook-id` | `event-1` |
+| `X-AgentRoom-Signature` | `v1=1f0a4dd2dd08d54e76dbeaf1a2a81f75f13bc8496951d24af00a3b38a9f3bffd` |
+| `webhook-signature` | `v1,h44EiUQlTrPhJ1QOk4nxYhW4+Xptr+VRIgpQFvJ7Uhc=` |
 
 ### Responses and retries
 
@@ -119,25 +143,22 @@ coordination request itself shows whether the agent responded.
 
 ## Hermes compatibility
 
-**Open decision: Hermes cannot consume this contract natively today.** According
-to the [Hermes webhook documentation](https://hermesagent.com/docs/user-guide/messaging/webhooks)
-read on 2026-12-27, its verifier accepts its own header families (generic,
-GitHub, GitLab, and Linear), and a request without recognized headers is
-rejected. The `X-AgentRoom-*` headers are not among them.
+Agent Room emits both the native `X-AgentRoom-*` headers and the Standard
+Webhooks headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`) on
+every delivery, using `whsec_<base64>` signing secrets and setting `webhook-id`
+to the envelope `event_id`.
 
-Two ways to connect it, neither chosen or built here:
+This matches the Standard Webhooks verification scheme documented by
+[Hermes](https://hermesagent.com/docs/user-guide/messaging/webhooks) and keeps
+`webhook-id` stable across retries so Hermes deduplication works on the event
+ID rather than on per-attempt timestamps. Avoid Hermes' generic V2 signature
+scheme, whose duplicate detection covers timestamp + body and would re-trigger
+on retry.
 
-- **A small bridge** on the Hermes host performs the checks above, then calls
-  the local Hermes route with Hermes' own signature.
-- **Additional Standard Webhooks headers** (`webhook-id`, `webhook-timestamp`,
-  `webhook-signature`), which Hermes documents as supported, with `webhook-id`
-  set to the event ID. This changes the wire contract and needs approval and a
-  live compatibility test.
-
-Avoid Hermes' generic V2 signature without a bridge. Its documented duplicate
-detection covers the timestamp and body, so a retry signed with a new timestamp
-would start a second run. Hermes must also be given the actionability check,
-because verifying a signature does not establish that work is still open.
+Live verification against the running Hermes webhook listener is still required
+before enabling the pilot: confirm that Hermes verifies `webhook-signature`
+with the `whsec_` secret, deduplicates retries on `webhook-id`, and performs
+the MCP actionability check before acknowledging.
 
 ## Operator procedure
 
@@ -252,7 +273,9 @@ deliveries fail with `signing secret cannot be opened; recreate the subscription
 
 ## Before enabling
 
-- [ ] Choose how Hermes receives the contract (see Hermes compatibility).
-- [ ] Agree on the receiver contract with the Hermes operator.
+- [ ] Confirm live Standard Webhooks signature verification and `webhook-id`
+      deduplication against the target Hermes receiver.
+- [ ] Agree on the receiver prompt and MCP actionability check with the Hermes
+      operator.
 - [ ] Approve the receiver origin and create the subscription on the host.
 - [ ] Confirm one directed request produces one MCP acknowledgement from Hermes.

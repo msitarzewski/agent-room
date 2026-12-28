@@ -32,13 +32,16 @@ import (
 )
 
 const (
-	SignatureHeader  = "X-AgentRoom-Signature"
-	TimestampHeader  = "X-AgentRoom-Timestamp"
-	DeliveryIDHeader = "X-AgentRoom-Delivery-Id"
-	EventIDHeader    = "X-AgentRoom-Event-Id"
+	SignatureHeader         = "X-AgentRoom-Signature"
+	TimestampHeader         = "X-AgentRoom-Timestamp"
+	DeliveryIDHeader        = "X-AgentRoom-Delivery-Id"
+	EventIDHeader           = "X-AgentRoom-Event-Id"
+	StandardIDHeader        = "webhook-id"
+	StandardTimestampHeader = "webhook-timestamp"
+	StandardSignatureHeader = "webhook-signature"
 
 	sendTimeout  = 10 * time.Second
-	secretPrefix = "arwh_"
+	secretPrefix = "whsec_"
 	sealingInfo  = "agent-room webhook signing secret v1"
 )
 
@@ -188,7 +191,7 @@ func (g *Gateway) NewSecret(subscriptionID string) (string, []byte, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", nil, err
 	}
-	secret := secretPrefix + base64.RawURLEncoding.EncodeToString(random)
+	secret := secretPrefix + base64.StdEncoding.EncodeToString(random)
 	return secret, g.aead.Seal(nonce, nonce, []byte(secret), []byte(subscriptionID)), nil
 }
 
@@ -206,6 +209,25 @@ func Sign(secret []byte, timestamp, deliveryID string, body []byte) string {
 	_, _ = fmt.Fprintf(mac, "%s.%s.", timestamp, deliveryID)
 	_, _ = mac.Write(body)
 	return "v1=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// SignStandard formats a Standard Webhooks v1 signature over
+// "<id>.<timestamp>.<body>". Secrets with the whsec_ prefix are base64-decoded
+// per the Standard Webhooks specification.
+func SignStandard(secret []byte, eventID, timestamp string, body []byte) string {
+	mac := hmac.New(sha256.New, standardSigningKey(secret))
+	_, _ = fmt.Fprintf(mac, "%s.%s.", eventID, timestamp)
+	_, _ = mac.Write(body)
+	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func standardSigningKey(secret []byte) []byte {
+	if encoded, ok := bytes.CutPrefix(secret, []byte(secretPrefix)); ok {
+		if decoded, err := base64.StdEncoding.DecodeString(string(encoded)); err == nil && len(decoded) > 0 {
+			return decoded
+		}
+	}
+	return secret
 }
 
 // Deliver makes exactly one signed attempt. The outcome holds only a bounded
@@ -234,6 +256,9 @@ func (g *Gateway) Deliver(ctx context.Context, attempt app.WebhookAttempt) app.W
 	request.Header.Set(DeliveryIDHeader, attempt.DeliveryID)
 	request.Header.Set(EventIDHeader, attempt.Envelope.EventID)
 	request.Header.Set(SignatureHeader, Sign(secret, timestamp, attempt.DeliveryID, body))
+	request.Header.Set(StandardIDHeader, attempt.Envelope.EventID)
+	request.Header.Set(StandardTimestampHeader, timestamp)
+	request.Header.Set(StandardSignatureHeader, SignStandard(secret, attempt.Envelope.EventID, timestamp, body))
 	client := g.remote
 	if isLoopback(destination.Hostname()) {
 		client = g.loopback

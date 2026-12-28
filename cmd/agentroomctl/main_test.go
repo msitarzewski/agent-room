@@ -205,7 +205,7 @@ func TestWebhookCommands(t *testing.T) {
 		"replay":            {[]string{"replay", "project", "whsub_a", "whdel_a"}, `"id":"whdel_a"`, false},
 	} {
 		output, err := run(check.args...)
-		if err != nil || !strings.Contains(output, check.output) || strings.Contains(output, `"secret":"arwh_`) != check.secret {
+		if err != nil || !strings.Contains(output, check.output) || strings.Contains(output, `"secret":"whsec_`) != check.secret {
 			t.Errorf("%s: output=%s err=%v", name, output, err)
 		}
 	}

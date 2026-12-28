@@ -3,8 +3,10 @@ package webhook
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -40,13 +42,21 @@ func attemptFor(t *testing.T, gateway *Gateway, url string) app.WebhookAttempt {
 	}
 }
 
-// The vector is published in the receiver contract so any runtime can check
-// its verifier against it.
+// The vectors are published in the receiver contract so any runtime can check
+// its verifier against them.
 func TestSignMatchesPublishedVector(t *testing.T) {
+	secret := []byte("whsec_ZXhhbXBsZS1zaWduaW5nLWtleQ==")
 	body := []byte(`{"event_id":"event-1","event_type":"coordination_request.created","project_id":"example-project","recipient":"agent_hermes","resource_id":"request-1","version":1,"occurred_at":"2026-12-27T12:00:00Z"}`)
-	got := Sign([]byte("arwh_example-signing-key"), "1798372800", "whdel_example", body)
-	if want := "v1=25bd255558e051f36961b772fd5489086423b1a85ad505417d6a2ad21cfce2f7"; got != want {
+	got := Sign(secret, "1798372800", "whdel_example", body)
+	if want := "v1=1f0a4dd2dd08d54e76dbeaf1a2a81f75f13bc8496951d24af00a3b38a9f3bffd"; got != want {
 		t.Fatalf("signature=%s want %s", got, want)
+	}
+	gotStandard := SignStandard(secret, "event-1", "1798372800", body)
+	if want := "v1,h44EiUQlTrPhJ1QOk4nxYhW4+Xptr+VRIgpQFvJ7Uhc="; gotStandard != want {
+		t.Fatalf("standard signature=%s want %s", gotStandard, want)
+	}
+	if raw := SignStandard([]byte("example-signing-key"), "event-1", "1798372800", body); raw != gotStandard {
+		t.Fatalf("raw key standard signature=%s want %s", raw, gotStandard)
 	}
 }
 
@@ -94,6 +104,13 @@ func TestSealedSecretIsBoundToItsSubscriptionAndSession(t *testing.T) {
 	}
 	if opened, err := gateway.openSecret("whsub_a", sealed); err != nil || string(opened) != secret {
 		t.Fatalf("round trip err=%v", err)
+	}
+	encoded, ok := strings.CutPrefix(secret, secretPrefix)
+	if !ok {
+		t.Fatalf("secret=%q missing %q prefix", secret, secretPrefix)
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(encoded); err != nil || len(decoded) != 32 {
+		t.Fatalf("decoded secret len=%d err=%v", len(decoded), err)
 	}
 	if strings.Contains(string(sealed), secret) {
 		t.Fatal("secret was not encrypted")
@@ -218,14 +235,58 @@ func TestConnectionAddressPolicy(t *testing.T) {
 }
 
 func TestDeliverSendsOnlyTheEnvelope(t *testing.T) {
-	var body map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _ = json.NewDecoder(r.Body).Decode(&body) }))
+	type captured struct {
+		headers http.Header
+		body    []byte
+	}
+	var deliveries []captured
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		deliveries = append(deliveries, captured{headers: r.Header.Clone(), body: raw})
+	}))
 	defer server.Close()
 	gateway := newTestGateway(t, server.URL)
-	if got := gateway.Deliver(context.Background(), attemptFor(t, gateway, server.URL)); !got.Delivered {
-		t.Fatalf("outcome=%+v", got)
+	secret, sealed, err := gateway.NewSecret("whsub_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := app.WebhookAttempt{
+		DeliveryID: "whdel_test", Subscription: "whsub_test", Attempt: 1, URL: server.URL, SealedSecret: sealed,
+		Envelope: domain.WebhookEnvelope{EventID: "event-1", EventType: domain.WebhookCoordinationCreated, ProjectID: "project",
+			Recipient: "agent_hermes", ResourceID: "request-1", Version: 1, OccurredAt: time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)},
+	}
+	clock := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	gateway.now = func() time.Time { return clock }
+	if got := gateway.Deliver(context.Background(), attempt); !got.Delivered {
+		t.Fatalf("first outcome=%+v", got)
+	}
+	clock = clock.Add(15 * time.Second)
+	attempt.Attempt = 2
+	if got := gateway.Deliver(context.Background(), attempt); !got.Delivered {
+		t.Fatalf("retry outcome=%+v", got)
+	}
+	if len(deliveries) != 2 {
+		t.Fatalf("deliveries=%d", len(deliveries))
+	}
+	var body map[string]any
+	if err := json.Unmarshal(deliveries[0].body, &body); err != nil {
+		t.Fatal(err)
 	}
 	if len(body) != 7 || body["event_id"] != "event-1" || body["occurred_at"] != "2026-12-27T12:00:00Z" {
 		t.Fatalf("body=%v", body)
+	}
+	for index, delivery := range deliveries {
+		timestamp := delivery.headers.Get(TimestampHeader)
+		if delivery.headers.Get(StandardIDHeader) != "event-1" ||
+			delivery.headers.Get(StandardTimestampHeader) != timestamp ||
+			delivery.headers.Get(SignatureHeader) != Sign([]byte(secret), timestamp, "whdel_test", delivery.body) ||
+			delivery.headers.Get(StandardSignatureHeader) != SignStandard([]byte(secret), "event-1", timestamp, delivery.body) {
+			t.Fatalf("delivery %d headers=%v", index, delivery.headers)
+		}
+	}
+	if deliveries[0].headers.Get(StandardIDHeader) != deliveries[1].headers.Get(StandardIDHeader) ||
+		deliveries[0].headers.Get(StandardTimestampHeader) == deliveries[1].headers.Get(StandardTimestampHeader) ||
+		deliveries[0].headers.Get(StandardSignatureHeader) == deliveries[1].headers.Get(StandardSignatureHeader) {
+		t.Fatalf("retry header progression invalid: first=%v second=%v", deliveries[0].headers, deliveries[1].headers)
 	}
 }

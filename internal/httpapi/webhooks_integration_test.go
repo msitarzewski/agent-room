@@ -438,6 +438,11 @@ func TestWebhookDirectedRequestWakesReceiverExactlyOnce(t *testing.T) {
 	if wake.header.Get("X-AgentRoom-Delivery-Id") != delivery.ID || wake.header.Get("X-AgentRoom-Event-Id") != delivery.EventID {
 		t.Fatalf("headers=%v delivery=%+v", wake.header, delivery)
 	}
+	if wake.header.Get(webhook.StandardIDHeader) != delivery.EventID ||
+		wake.header.Get(webhook.StandardTimestampHeader) != wake.header.Get(webhook.TimestampHeader) ||
+		wake.header.Get(webhook.StandardSignatureHeader) != webhook.SignStandard([]byte(h.receiver.secret), delivery.EventID, wake.header.Get(webhook.StandardTimestampHeader), wake.body) {
+		t.Fatalf("standard webhook headers=%v delivery=%+v", wake.header, delivery)
+	}
 
 	var acknowledgements int
 	if err := h.repository.Pool().QueryRow(ctx, `SELECT count(*) FROM events WHERE event_type='coordination_request.responded' AND actor_id='agent_hermes'`).Scan(&acknowledgements); err != nil {
@@ -462,7 +467,7 @@ func TestWebhookDirectedRequestWakesReceiverExactlyOnce(t *testing.T) {
 	h.receiver.expectResults("acknowledged", "duplicate")
 
 	forged := wake.header.Clone()
-	forged.Set("X-AgentRoom-Signature", webhook.Sign([]byte("arwh_wrong-key"), forged.Get("X-AgentRoom-Timestamp"), delivery.ID, wake.body))
+	forged.Set("X-AgentRoom-Signature", webhook.Sign([]byte("whsec_wrong-key"), forged.Get("X-AgentRoom-Timestamp"), delivery.ID, wake.body))
 	post(forged, wake.body)
 	post(wake.header.Clone(), bytes.Replace(wake.body, []byte("review-1"), []byte("review-2"), 1))
 	relabelled := wake.header.Clone()
@@ -664,7 +669,9 @@ func TestWebhookRedeliveryAfterLostOutcomeIsDeduplicated(t *testing.T) {
 	h.onlyDelivery("delivered", 2)
 	h.receiver.expectResults("accepted", "duplicate")
 	requests, _ := h.receiver.snapshot()
-	if !bytes.Equal(requests[0].body, requests[1].body) || requests[0].header.Get("X-AgentRoom-Delivery-Id") != requests[1].header.Get("X-AgentRoom-Delivery-Id") {
+	if !bytes.Equal(requests[0].body, requests[1].body) ||
+		requests[0].header.Get("X-AgentRoom-Delivery-Id") != requests[1].header.Get("X-AgentRoom-Delivery-Id") ||
+		requests[0].header.Get(webhook.StandardIDHeader) != requests[1].header.Get(webhook.StandardIDHeader) {
 		t.Fatal("a retry changed the envelope or delivery identity")
 	}
 }
@@ -888,7 +895,7 @@ func TestWebhookConcurrentIdenticalCreatesProduceOneSubscription(t *testing.T) {
 		workers.Go(func() {
 			response := h.call(h.operator, http.MethodPost, "", body, "same-key", 0)
 			statuses[index] = response.StatusCode
-			secrets[index] = strings.Contains(readBody(response), `"secret":"arwh_`)
+			secrets[index] = strings.Contains(readBody(response), `"secret":"whsec_`)
 		})
 	}
 	workers.Wait()
@@ -963,7 +970,7 @@ func TestWebhookAdministrationBoundaries(t *testing.T) {
 		t.Fatalf("headers=%v", first.Header)
 	}
 	h.subscription = decodeOK[app.CreatedWebhookSubscription](t, first, http.StatusCreated)
-	if !strings.HasPrefix(h.subscription.Secret, "arwh_") || !h.subscription.Enabled || !slices.Equal(h.subscription.EventTypes, []string{"coordination_request.created"}) || h.subscription.CreatedBy != "webhook-operator" {
+	if !strings.HasPrefix(h.subscription.Secret, "whsec_") || !h.subscription.Enabled || !slices.Equal(h.subscription.EventTypes, []string{"coordination_request.created"}) || h.subscription.CreatedBy != "webhook-operator" {
 		t.Fatalf("subscription=%+v", h.subscription.WebhookSubscription)
 	}
 	replay := h.call(h.operator, http.MethodPost, "", valid, "subscribe", 0)
@@ -989,7 +996,7 @@ func TestWebhookAdministrationBoundaries(t *testing.T) {
 		"list": readBody(h.call(h.operator, http.MethodGet, "", "", "", 0)),
 		"get":  readBody(h.call(h.operator, http.MethodGet, path, "", "", 0)),
 	} {
-		if !strings.Contains(content, h.subscription.ID) || strings.Contains(content, "secret") || strings.Contains(content, "arwh_") {
+		if !strings.Contains(content, h.subscription.ID) || strings.Contains(content, "secret") || strings.Contains(content, "whsec_") {
 			t.Fatalf("%s=%s", name, content)
 		}
 	}
